@@ -19,15 +19,10 @@ from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 from simscale.configs.loader import deep_merge
 from simscale.objects.physics import existing_physics
 
-from ..spec import get_robot
-
 # YAM USD directories.
 _YAM_PKG_DIR = Path(__file__).resolve().parent
 YAM_DIR = os.path.join(_YAM_PKG_DIR, "arm")                       # arm USD (yam.usd)
 YAM_STATION_ONLY_DIR = os.path.join(_YAM_PKG_DIR, "workstation")  # workstation-only USD (table + walls)
-
-# Shared YAM calibration. Task factories may build a spec with task overrides.
-ROBOT = get_robot("yam")
 
 # Per-joint effort limits: DM4340 (j1-3) = 28 N m, DM4310 (j4-6) = 10 N m, fingers 100 N.
 _EFFORT = {"joint1": 28.0, "joint2": 28.0, "joint3": 28.0,
@@ -112,4 +107,3 @@ def _arm_articulation(spec, name: str) -> ArticulationCfg:
 def build_articulations(spec) -> dict:
     """``{scene name: ArticulationCfg}`` for both YAM arms."""
     return {name: _arm_articulation(spec, name) for name in spec.articulations}
-

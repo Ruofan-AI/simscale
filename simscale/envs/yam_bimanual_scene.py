@@ -1,4 +1,4 @@
-"""Scene configuration for the YAM bimanual workstation (table, lighting, cameras, two arms)."""
+"""Scene configuration for the bimanual workstation (table, lighting, cameras, the robot)."""
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg
@@ -12,16 +12,15 @@ from simscale.configs import get_task_config, resolve_workstation_usd_path
 from simscale.objects.physics import existing_physics
 from simscale.rendering import get_camera_settings
 from simscale.robot.registry import build_articulations
-from simscale.robot.yam import ROBOT
 from simscale.utils.perception import intrinsics_to_matrix
 
 
 @configclass
 class YamBimanualSceneCfg(InteractiveSceneCfg):
-    """IsaacLab scene configuration for the YAM bimanual workstation.
+    """IsaacLab scene configuration for the bimanual workstation.
 
-    Contains ground plane, dome light, workstation mesh, two YAM arms, and one tiled
-    camera per active robot-spec entry (three by default; optional bottom makes four).
+    Contains ground plane, dome light and workstation mesh. :meth:`build_from_spec` adds
+    the selected robot's articulations and one tiled camera per robot camera entry.
 
     Each camera renders one tiled batch across the parallel environments. For example,
     ``scene["top_camera"].data.output["rgb"]`` contains uint8 images with shape
@@ -50,26 +49,13 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    def __post_init__(self):
-        """Configure arms and cameras from the robot's default spec (:obj:`ROBOT`).
-
-        This runs at config-construction (import) time, before any task's YAML is known,
-        so it uses the robot defaults. ``make_task_env`` calls :meth:`build_from_spec`
-        again with the task's (possibly overridden) spec to apply per-task robot config.
-
-        Contact sensors are NOT added here by default; call
-        YamBimanualEnvCfg.configure_contact_sensors(detect_map) after construction,
-        where detect_map is the per-arm grasp-target map {arm: [object, ...]}.
-        """
-        self.build_from_spec(ROBOT)
-
     def build_from_spec(self, spec, *, renderer_cfg=None):
         """Add the robot's articulations and cameras from a :class:`RobotSpec`.
 
-        Everything scene-side that derives from robot calibration is read from ``spec``
-        here — arm articulation (gains, gravity), arm base poses, and camera
-        intrinsics/poses. Calling this with a task-overridden spec is what makes those
-        properties per-task; it fully replaces any previously built arms/cameras.
+        Everything scene-side that derives from the robot is read from ``spec`` here:
+        articulations (drives, gravity, base poses) and camera intrinsics/poses. The scene
+        has no robot until this runs; ``make_task_env`` calls it once with the task's spec.
+        Contact sensors are added separately by ``configure_contact_sensors``.
 
         Args:
             spec (RobotSpec): The robot spec (defaults or task-overridden) to build from.

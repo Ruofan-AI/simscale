@@ -8,8 +8,9 @@ import unittest
 import numpy as np
 import torch
 
+from simscale.configs import get_task_config, resolve_device, robot_overrides
 from simscale.robot.manipulator import resolve_indices
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import get_robot, robot_from_config
 
 
 class IndexByName(unittest.TestCase):
@@ -61,6 +62,22 @@ class GripperSign(unittest.TestCase):
         self.assertAlmostEqual(yam.closure(yam.closed), 1.0)
         self.assertAlmostEqual(yam.position(0.5), -0.02375)
         self.assertTrue(yam.is_closer(yam.position(0.5), yam.open))
+
+
+
+class RegistrySelection(unittest.TestCase):
+    def test_default_is_yam(self):
+        spec = robot_from_config(get_task_config("PutPotOnCooktop-v0", "teleoperation"))
+        self.assertEqual((spec.name, spec.action_layout.dim), ("yam", 14))
+
+    def test_robot_owns_device(self):
+        self.assertEqual(resolve_device("PutPotOnCooktop-v0", "evaluation", None), "cuda")
+        self.assertEqual(resolve_device("PutPotOnCooktop-v0", "evaluation", "cuda:0", robot_overrides("yam")),
+                         "cuda:0")
+
+    def test_unknown_robot_fails(self):
+        with self.assertRaisesRegex(ValueError, "Unknown robot 'aloha'"):
+            robot_from_config(get_task_config(None, None, robot_overrides("aloha")))
 
 
 if __name__ == "__main__":

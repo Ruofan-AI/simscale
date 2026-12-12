@@ -1,9 +1,10 @@
 """Resolve task settings and asset paths before starting Isaac Lab.
 
 Task files in ``configs/tasks/`` declare Gymnasium IDs, object roles, and mode
-overrides. The loader merges them with ``configs/defaults.yaml``. Robot
-calibration and controller gains live in ``configs/robot/yam.yaml``; a task's
-``robot`` block overrides those values when the environment builds the robot.
+overrides. The loader merges them with ``configs/defaults.yaml``. ``robot.name``
+selects ``configs/robot/<name>.yaml`` (calibration, controller gains, timing); the
+other keys of a task's ``robot`` block override that file when the environment builds
+the robot.
 """
 
 import math
@@ -49,6 +50,11 @@ def table_position() -> tuple:
     return tuple(get_task_config(None)["workstation"]["table"]["position"])
 
 
+def robot_overrides(robot: str | None) -> dict | None:
+    """Config overrides that select a robot by name (``--robot``), or None to keep the config's."""
+    return {"robot": {"name": robot}} if robot else None
+
+
 def resolve_workstation_usd_path(asset: str) -> str:
     """Resolve a configured workstation file or a folder with one root USD.
 
@@ -78,23 +84,28 @@ def resolve_workstation_usd_path(asset: str) -> str:
     return str(path.resolve())
 
 
-def resolve_device(env_name: str, mode: str, cli_device: str = None) -> str:
+def resolve_device(env_name: str, mode: str, cli_device: str = None, overrides: dict | None = None) -> str:
     """Resolve the device used by the simulation launcher and the environment.
 
-    An explicit CLI value takes precedence over the task's per-mode YAML value.
+    An explicit CLI value wins, then a device the selected robot requires
+    (``simulation.device`` in its YAML), then the task's per-mode YAML value.
     Use a parser default of ``None`` to preserve this precedence.
 
     Args:
         env_name (str): Gym env ID (e.g. "<Task>-v0").
         mode (str): One of the four execution modes.
         cli_device (str | None): The user-supplied --device, or None if omitted.
+        overrides (dict | None): Config overrides, e.g. :func:`robot_overrides`.
 
     Returns:
         str: Device string, e.g. "cpu" or "cuda:0".
     """
     if cli_device:
         return cli_device
-    return get_task_config(env_name, mode).get("sim", {}).get("device", "cpu")
+    from simscale.robot.spec import robot_from_config
+
+    config = get_task_config(env_name, mode, overrides)
+    return robot_from_config(config).simulation.device or config.get("sim", {}).get("device", "cpu")
 
 
 def get_objects_config(env_name: str) -> dict:

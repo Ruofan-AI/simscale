@@ -1,6 +1,12 @@
 # Shared settings. Task and variant settings override these defaults; each
 # layer's selected mode takes precedence within that layer. Call-site overrides apply last.
-# Robot calibration, controller defaults and timing live in robot/yam.yaml.
+# Robot calibration, controller defaults and timing live in robot/<name>.yaml.
+
+# ---- Robot ----------------------------------------------------------
+# Selects configs/robot/<name>.yaml. Other keys under robot: (here, in a task, or in a
+# mode) override that file. The CLI flag --robot overrides the name.
+robot:
+  name: yam
 
 # ---- Simulation / execution -----------------------------------------
 # Physics and control rates are robot-owned (simulation: in robot/<name>.yaml).

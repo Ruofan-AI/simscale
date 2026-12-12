@@ -1,17 +1,18 @@
 """Typed robot specification loaded from ``configs/robot/<name>.yaml``.
 
-A :class:`RobotSpec` is the single structured source of a robot's hardware facts —
-gripper limits, arm base poses, camera calibration, table geometry, finger topology,
-controller gains, and physics (gravity). It is intentionally **IsaacLab-free** so it can
-be imported anywhere (including before the simulator launches); the IsaacLab
-``ArticulationCfg`` is built from it in :mod:`simscale.robot.yam`.
+A :class:`RobotSpec` parses a robot's YAML into the manipulator table
+(:mod:`simscale.robot.manipulator`): its articulations, its ordered manipulators, the
+action layout derived from them, and its simulation timing. It also exposes the cameras,
+grasp-detection thresholds, finger friction and controller-randomization ranges. It is
+IsaacLab-free, so it can be imported before the simulator launches. Each robot package
+builds the Isaac Lab articulations from it (see :mod:`simscale.robot.registry`).
 
-Use :func:`get_robot` to obtain the spec for a named robot, e.g. ``get_robot("yam")``. Pass
-``overrides=`` to deep-merge a task's ``robot:`` block over the YAML for a per-task spec.
+Use :func:`robot_from_config` with a resolved task config, whose ``robot.name`` selects the
+YAML and whose other ``robot`` keys are deep-merged over it.
 """
 
-import os
 import math
+import os
 from pathlib import Path
 
 import yaml
@@ -67,19 +68,11 @@ def _parse_manipulator(name: str, data: dict, articulations: dict) -> Manipulato
 class RobotSpec:
     """Structured, read-only view over a robot's ``configs/robot/<name>.yaml``.
 
-    Property accessors return the parsed sub-dicts as-is; the typed accessors below them
-    return calibrated values in the shapes the rest of the codebase expects (tuples for
-    poses, floats for joint positions). ``raw`` is the full parsed document — an escape
-    hatch for fields that do not yet have a dedicated accessor.
+    ``raw`` is the full parsed document. Robot packages read their asset-specific keys
+    (USD files, drive gains) from it; generic code uses the typed accessors.
     """
 
     def __init__(self, name: str, data: dict):
-        """Wrap a parsed robot-calibration document.
-
-        Args:
-            name (str): Robot name (the YAML stem under ``configs/robot/``).
-            data (dict): The parsed ``configs/robot/<name>.yaml`` document.
-        """
         self.name = name
         self.raw = data
         self.articulations = {
@@ -128,87 +121,38 @@ class RobotSpec:
     # ---- cameras -------------------------------------------------------
     @property
     def cameras(self) -> dict:
-        """Raw cameras block.
-
-        Returns:
-            dict: Per-camera ``position`` / ``quaternion_opengl`` / ``intrinsics``,
-                plus the shared ``intrinsic_resolution``.
-        """
+        """Raw cameras block."""
         return self.raw["cameras"]
 
     @property
     def camera_names(self) -> list:
-        """Camera names, in declaration order.
-
-        Returns:
-            list[str]: The keys under ``cameras:`` excluding ``intrinsic_resolution``.
-        """
+        """Camera names, in declaration order (excluding ``intrinsic_resolution``)."""
         return [k for k in self.raw["cameras"] if k != "intrinsic_resolution"]
 
     def camera_prim_path(self, name: str) -> str:
-        """Scene prim path (mount) of a camera.
-
-        Args:
-            name (str): A camera name from :attr:`camera_names`.
-
-        Returns:
-            str: Its prim path; the parent prim decides world-fixed vs arm-mounted.
-        """
+        """Scene prim path (mount) of a camera; the parent prim decides fixed vs arm-mounted."""
         return self.raw["cameras"][name]["prim_path"]
 
     def camera_lerobot_key(self, name: str) -> str:
-        """LeRobot dataset RGB key for a camera (``observation.images.<key>``).
-
-        Args:
-            name (str): A camera name from :attr:`camera_names`.
-
-        Returns:
-            str: The recorded RGB key suffix (e.g. ``"top_rgb"``).
-        """
+        """LeRobot dataset RGB key for a camera (``observation.images.<key>``)."""
         return self.raw["cameras"][name]["lerobot_key"]
 
     def camera_position(self, name: str) -> tuple:
-        """Position of a camera.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters.
-        """
+        """Position ``(x, y, z)`` of a camera relative to its parent prim, in meters."""
         return tuple(self.raw["cameras"][name]["position"])
 
     def camera_quaternion_opengl(self, name: str) -> tuple:
-        """Orientation of a camera in the OpenGL convention.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
-        """
+        """Orientation of a camera in the OpenGL convention, quaternion ``(x, y, z, w)``."""
         w, x, y, z = self.raw["cameras"][name]["quaternion_opengl"]
         return x, y, z, w
 
     def camera_intrinsics(self, name: str) -> dict:
-        """Pinhole intrinsics of a camera.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            dict: ``{"fx", "fy", "cx", "cy"}`` in pixels.
-        """
+        """Pinhole intrinsics ``{"fx", "fy", "cx", "cy"}`` of a camera, in pixels."""
         return dict(self.raw["cameras"][name]["intrinsics"])
 
     @property
     def intrinsic_resolution(self) -> tuple:
-        """Resolution the camera intrinsics were calibrated at.
-
-        Returns:
-            tuple[int, int]: ``(width, height)`` in pixels. Decoupled from the render
-                resolution so a render override preserves the field of view.
-        """
+        """``(width, height)`` the camera intrinsics were calibrated at."""
         return tuple(self.raw["cameras"]["intrinsic_resolution"])
 
     # ---- fingers / grasp -----------------------------------------------
@@ -268,39 +212,28 @@ class RobotSpec:
     # ---- physics -------------------------------------------------------
     @property
     def disable_gravity(self) -> bool:
-        """Whether the arms spawn gravity-compensated (no gravity on the robot bodies).
-
-        A robot property, read from the optional ``physics`` block in
-        ``configs/robot/<name>.yaml``. Defaults to ``True`` (arms gravity-compensated in
-        sim) when unset. The physics scene itself always keeps real gravity; this only
-        toggles it on the robot's rigid bodies.
-
-        Returns:
-            bool: ``True`` to disable gravity on the arm bodies (the default).
-        """
+        """Whether gravity is disabled on the robot bodies (default True). Scene gravity stays on."""
         return self.raw.get("physics", {}).get("disable_gravity", True)
 
 
-def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
+def get_robot(name: str, overrides: dict | None = None) -> RobotSpec:
     """Load the :class:`RobotSpec` for a named robot from ``configs/robot/<name>.yaml``.
 
-    ``overrides`` is an optional nested dict deep-merged over the parsed YAML before the
-    spec is built — the generic channel through which a task can override *any* robot
-    property (e.g. ``{"physics": {"disable_gravity": False}}`` or ``{"controller":
-    {"joint1": {"stiffness": 60.0}}}``). Because every :class:`RobotSpec` accessor reads lazily from
-    the merged document, no per-field wiring is needed: a key present in the YAML is
-    overridable here. Callers that want the robot's own defaults pass ``overrides=None``.
-
-    Args:
-        name (str): Robot name (the YAML stem under ``configs/robot/``).
-        overrides (dict | None): Nested override document deep-merged over the YAML.
-
-    Returns:
-        RobotSpec: The parsed, structured spec (with overrides applied if given).
+    ``overrides`` is deep-merged over the parsed YAML before the spec is built, the generic
+    channel through which a task overrides any robot property.
     """
-    path = os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")
-    with open(path, "r") as f:
+    from .registry import ROBOTS
+
+    if name not in ROBOTS:
+        raise ValueError(f"Unknown robot {name!r}; registered: {sorted(ROBOTS)}")
+    with open(os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml"), "r") as f:
         data = yaml.safe_load(f)
     if overrides:
         data = deep_merge(data, overrides)
     return RobotSpec(name, data)
+
+
+def robot_from_config(config: dict) -> RobotSpec:
+    """Build the robot a resolved task config selects: ``robot.name`` plus its overrides."""
+    selection = dict(config["robot"])
+    return get_robot(selection.pop("name"), overrides=selection or None)

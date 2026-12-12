@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from simscale.configs import get_task_config
 from simscale.evaluation.assets import discover_asset_selections, task_roles
 from simscale.evaluation.protocol import summarize_results
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import robot_from_config
 
 
 def _asset_category(value: str) -> tuple[str, str]:
@@ -62,7 +62,7 @@ def _run_signature(args, assets: dict[str, str], policy_config: dict, task_overr
     settings["model_module_source"] = _module_source_hash(policy_config.get("model"))
     task_config = get_task_config(args.task, "evaluation", task_overrides)
     settings["task_config"] = task_config
-    settings["robot_config"] = get_robot("yam", overrides=task_config.get("robot")).raw
+    settings["robot_config"] = robot_from_config(task_config).raw
     encoded = json.dumps(settings, sort_keys=True, separators=(",", ":"), default=str)
     return sha256(encoded.encode()).hexdigest()
 

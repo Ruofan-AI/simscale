@@ -67,6 +67,12 @@ class WorkstationCfg(_Strict):
     table: TableCfg
 
 
+class RobotSelectionCfg(BaseModel):
+    """``robot.name`` selects configs/robot/<name>.yaml; every other key overrides that file."""
+    model_config = ConfigDict(extra="allow")
+    name: str = Field(min_length=1)
+
+
 # ---- Domain randomization -------------------------------------------
 
 class ToggleRangeCfg(_Strict):
@@ -194,11 +200,10 @@ class ResolvedConfig(_Strict):
     # Grasp-assist config: a named map of assist specs (mechanism/arm/target/friction/fixed_joint).
     # Nested and mechanism-dependent, so kept loosely typed and read by build_grasp_assists().
     grasp_assist: Optional[dict[str, Any]] = None
-    # Per-task robot overrides: a nested sub-document deep-merged over configs/robot/yam.yaml
-    # to form this task's RobotSpec (see get_robot(overrides=...)). Free-form by design so a
-    # task may override ANY robot property (e.g. {physics: {disable_gravity: false}},
-    # {controller: {joint1: {stiffness: 60.0}}}) with no per-field allowlist here.
-    robot: Optional[dict[str, Any]] = None
+    # Robot selection and overrides. ``name`` picks configs/robot/<name>.yaml (default yam,
+    # from defaults.yaml); the other keys are a free-form document deep-merged over that
+    # file (see robot_from_config), so a task may override any robot property.
+    robot: RobotSelectionCfg
 
 
 def validate_resolved(config: dict, env_name: Optional[str] = None,
