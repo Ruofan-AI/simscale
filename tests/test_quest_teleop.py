@@ -1,4 +1,4 @@
-"""GPU-free tests of the Quest teleop front end: clutch.
+"""GPU-free tests of the Quest teleop front end: clutch and packet.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
@@ -6,7 +6,10 @@
 import math
 import unittest
 
+import numpy as np
+
 from simscale.teleoperation.quest.clutch import ArmClutch, ControllerSample, Pose
+from simscale.teleoperation.quest.packet import decode_packet, encode_packet
 
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
 
@@ -54,6 +57,28 @@ class ClutchTest(unittest.TestCase):
         clutch.update(sample(), tool, active=True)
         closed = [clutch.update(sample(trigger=t), tool, active=True).gripper_closed for t in (0.7, 0.5, 0.3, 0.5)]
         self.assertEqual(closed, [True, True, False, False])
+
+
+class PacketTest(unittest.TestCase):
+    def test_round_trip_keeps_buttons_and_pose(self):
+        samples = hands(sample(0.3, 0.8, 0.1, primary=1.0), sample(-0.2, secondary=1.0))
+        decoded = decode_packet(encode_packet(samples))
+        self.assertEqual(decoded["left"].primary, 1.0)
+        self.assertEqual(decoded["right"].secondary, 1.0)
+        self.assertAlmostEqual(decoded["left"].pose.position_m[0], 0.3, places=6)
+        self.assertAlmostEqual(decoded["left"].squeeze, 0.8, places=6)
+
+    def test_untracked_and_malformed_hands_decode_untracked(self):
+        packet = encode_packet(hands())
+        packet[7] = 0.0  # left not tracked
+        packet[12 + 8] = 2.0  # right squeeze out of range
+        decoded = decode_packet(packet)
+        self.assertFalse(decoded["left"].valid)
+        self.assertEqual(decoded["right"], ControllerSample())
+
+    def test_wrong_width_is_rejected(self):
+        with self.assertRaises(ValueError):
+            decode_packet(np.zeros(20))
 
 
 if __name__ == "__main__":
