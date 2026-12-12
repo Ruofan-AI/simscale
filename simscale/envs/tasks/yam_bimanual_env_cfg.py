@@ -467,9 +467,9 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         # Per-arm finger contact-sensor layout (sensor attr, prim subpath), a robot property.
         topology = robot_spec.contact_sensor_topology()
 
-        from isaaclab_physx.sensors.contact_sensor import ContactSensor, ContactSensorCfg
+        from isaaclab_physx.sensors.contact_sensor import ContactSensorCfg
 
-        contact_sensor_class = ContactSensor
+        from simscale.envs.contact_sensor import ReplayedContactSensor
 
         # Filtered contact reporting (force_matrix_w / contact_pos_w between a finger and the
         # target object) requires the PhysX contact-reporter API on the OBJECT as well, not just
@@ -495,8 +495,14 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         # decomposed collision bodies. Force-only sensors use the smaller buffer.
         max_contact_data_count_per_prim = 256 if track_contact_points else 64
         #
-        contact_update_period = self.sim.dt * self.decimation
-        contact_history_length = 1
+        # By default the sensors sample the last physics step of each control step. With
+        # grasp.average_substeps they record every physics step, and the detector averages
+        # the force over the control step: a chattering pad contact (on and off between
+        # 1 kHz substeps) is then read by its mean, not by whichever substep comes last.
+        if robot_spec.grasp_detection.get("average_substeps", False):
+            contact_update_period, contact_history_length = 0.0, self.decimation
+        else:
+            contact_update_period, contact_history_length = self.sim.dt * self.decimation, 1
         # Each arm's two finger sensors filter only that arm's objects, so a single-arm task
         # creates two sensors instead of four (and an arm filters just the objects it grasps).
         body_links = self._contact_body_links  # populated by configure_assets_instance_paths (--asset)
@@ -512,7 +518,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                     )
             for attr, prim_subpath in topology[arm]:
                 setattr(self.scene, attr, ContactSensorCfg(
-                    class_type=contact_sensor_class,
+                    class_type=ReplayedContactSensor,
                     prim_path=f"{{ENV_REGEX_NS}}/{prim_subpath}",
                     update_period=contact_update_period,
                     history_length=contact_history_length,
