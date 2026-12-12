@@ -16,7 +16,8 @@ from simscale.teleoperation.quest.clutch import ArmClutch, ControllerSample, Pos
 from simscale.teleoperation.quest.loop import (
     Command, ControllerLog, InputSource, Outcome, Phase, SourceTick, TeleopSession, run_session,
 )
-from simscale.teleoperation.quest.packet import decode_packet, encode_packet
+from simscale.teleoperation.quest.packet import PACKET_SIZE, decode_packet, encode_packet
+from simscale.teleoperation.quest.sources import LogSource, synthetic_samples
 
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
 
@@ -213,6 +214,24 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(recorder.calls, ["start", "reset"])
         self.assertEqual((summary["episodes_saved"], summary["episodes_discarded"]), (0, 1))
 
+    def test_logged_session_replays_to_the_same_actions(self):
+        ticks = [tick(right_primary=1.0), *[tick(0.01 * i) for i in range(5)], tick(left_primary=1.0),
+                 tick(commands=(Command.START,)), tick(0.5), tick(commands=(Command.SAVE,))]
+        with tempfile.TemporaryDirectory() as tmp:
+            env, *_, log = run(ticks, directory=tmp)
+            replayed_env = fake_env()
+            run_session(replayed_env, FakeRecorder(replayed_env), FakeDriver(),
+                        LogSource(Path(tmp) / "log.npz", {"k": 1}), log=ControllerLog({"k": 1}),
+                        output_dir=tmp, log_name="replay.npz")
+        self.assertEqual(len(log.ticks), len(ticks) + 1)  # the final QUIT tick is logged too
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(env.actions, replayed_env.actions, strict=True)))
+
+    def test_log_settings_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run([tick()], directory=tmp)
+            with self.assertRaises(ValueError):
+                LogSource(Path(tmp) / "log.npz", {"k": 2})
+
     def test_session_state_machine_ignores_out_of_phase_commands(self):
         env = fake_env()
         session = TeleopSession(FakeRecorder(env), lambda: True)
@@ -222,6 +241,13 @@ class SessionTest(unittest.TestCase):
         self.assertIs(session.apply(Command.QUIT), Outcome.STOPPED)
         self.assertIs(session.phase, Phase.STOPPED)
         self.assertEqual(session.discarded, 1)
+
+
+class SyntheticMotionTest(unittest.TestCase):
+    def test_synthetic_motion_is_arena_s_validation_motion(self):
+        packet = encode_packet(synthetic_samples(400))
+        self.assertEqual(packet.shape, (PACKET_SIZE,))
+        self.assertAlmostEqual(decode_packet(packet)["left"].pose.position_m[0], 0.04, places=6)
 
 
 def pytest_approx(value):
