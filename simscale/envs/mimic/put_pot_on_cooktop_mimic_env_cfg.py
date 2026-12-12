@@ -59,16 +59,26 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
         self.datagen_config.generation_interpolate_from_last_target_pose = True
         self.datagen_config.seed = 1
 
+    def configure_resolved_task_config(self, cfg_yaml: dict) -> None:
+        """Build the subtasks once the robot has set the control rate.
+
+        Offsets and interpolation lengths count control steps of the source demo and of
+        the generated trajectory, so they are written in seconds and converted at the
+        robot's rate (YAM 30 Hz, OpenArm 40 Hz).
+        """
+        steps = self.control_steps
+        final_commands = steps(1.5)  # the final joint interpolation, retained endpoint included
+
         left_subtasks = []
 
-        # Left 0: Approach + grasp. After the 30-step transition, retain the
+        # Left 0: Approach + grasp. After the 1 s transition, retain the
         # pot-relative source approach through the first confirmed grasp frame.
         # The sequential right-arm gate is released only after this finishes.
         left_subtasks.append(
             SubTaskConfig(
                 object_ref="pot",
                 subtask_term_signal="left_grasping",
-                first_subtask_start_offset_range=(30, 45),
+                first_subtask_start_offset_range=(steps(1.0), steps(1.5)),
                 subtask_term_offset_range=(0, 0),
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={
@@ -77,7 +87,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 3.0,
                 },
                 action_noise=0.0,
-                num_interpolation_steps=30,
+                num_interpolation_steps=steps(1.0),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Left arm approaches and grasps the pot before releasing the right-arm gate",
@@ -85,12 +95,12 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
         )
 
         # Left 1: Pick + rotate in pot frame after the left grasp is established.
-        # Offset (10,15) extends ~0.4 s past pot_ready, eating into early transport.
+        # The offset extends ~0.4 s past pot_ready, eating into early transport.
         left_subtasks.append(
             SubTaskConfig(
                 object_ref="pot",
                 subtask_term_signal="pot_ready",
-                subtask_term_offset_range=(10, 15),
+                subtask_term_offset_range=(steps(0.33), steps(0.5)),
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={
                     "nn_k": 2,
@@ -98,7 +108,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0,
-                num_interpolation_steps=2,
+                num_interpolation_steps=steps(0.067),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Left arm picks up and rotates the already-grasped pot",
@@ -107,8 +117,8 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
 
         # Left 2: Dynamically crop the cooktop-frame replay to the nearest common
         # source timestamp where the carried pot and both EEFs have progressed
-        # toward the cooktop. A 20-step bridge enters the cropped trajectory,
-        # which continues through the first 30 frames after both arms release.
+        # toward the cooktop. A 0.67 s bridge enters the cropped trajectory,
+        # which continues through the first 1 s after both arms release.
         left_subtasks.append(
             PotSubTaskConfig(
                 object_ref="cooktop",
@@ -124,7 +134,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 1.0,
                 },
                 action_noise=0.0009,
-                num_interpolation_steps=20,
+                num_interpolation_steps=steps(0.67),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Both arms transport, place, release, and replay 1.0 s of retreat in the cooktop frame",
@@ -134,7 +144,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
         # Left 3: Exact final source joints. The final subtask's source boundary
         # extends to the episode end; endpoint-only retains only that last frame.
         # MimicGen adds the retained endpoint after the configured intermediate
-        # interpolation steps, so 44 + 1 = 45 commands = exactly 1.5 s at 30 Hz.
+        # interpolation steps, so final_commands - 1 + 1 commands = 1.5 s.
         left_subtasks.append(
             PotSubTaskConfig(
                 object_ref="fixed_ref",
@@ -142,13 +152,13 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=final_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
-                description="Left arm interpolates for exactly 45 commands to the source demo's final actual joint pose",
+                source_joint_interpolation_commands=final_commands,
+                description="Left arm interpolates for 1.5 s to the source demo's final actual joint pose",
             )
         )
 
@@ -156,7 +166,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
 
         right_subtasks = []
 
-        # Right 0 waits for the left approach, then interpolates for 50 steps.
+        # Right 0 waits for the left approach, then interpolates for 1.67 s.
         # Source replay starts at right_motion_started, about 1 s after motion
         # onset, and ends relative to both_grasping. The required zero offset
         # yields to the signal-based start when the trajectory is built.
@@ -165,7 +175,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                 object_ref="pot",
                 subtask_term_signal="both_grasping",
                 first_subtask_start_offset_range=(0, 0),
-                subtask_term_offset_range=(-75, -70),
+                subtask_term_offset_range=(-steps(2.5), -steps(2.33)),
                 source_start_signal="right_motion_started",
                 source_start_signal_offset_steps=0,
                 selection_strategy="nearest_neighbor_object",
@@ -175,7 +185,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 3.0,
                 },
                 action_noise=0.0,
-                num_interpolation_steps=50,
+                num_interpolation_steps=steps(1.67),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Right arm interpolates to 1 s after source motion starts",
@@ -187,7 +197,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
             SubTaskConfig(
                 object_ref="pot",
                 subtask_term_signal="pot_ready",
-                subtask_term_offset_range=(10, 15),
+                subtask_term_offset_range=(steps(0.33), steps(0.5)),
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={
                     "nn_k": 2,
@@ -195,7 +205,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0,
-                num_interpolation_steps=2,
+                num_interpolation_steps=steps(0.067),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Right arm grasps, picks up, and rotates pot",
@@ -203,7 +213,7 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
         )
 
         # Right 2: Use the same dynamically selected absolute source timestamp
-        # and 20-step bridge as left 2, preserving bimanual synchronization.
+        # and 0.67 s bridge as left 2, preserving bimanual synchronization.
         right_subtasks.append(
             PotSubTaskConfig(
                 object_ref="cooktop",
@@ -219,15 +229,15 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 1.0,
                 },
                 action_noise=0.0,
-                num_interpolation_steps=20,
+                num_interpolation_steps=steps(0.67),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Both arms transport, place, release, and replay 1.0 s of retreat in the cooktop frame",
             )
         )
 
-        # Right 3: Match the left-arm final transition exactly: 44 intermediate
-        # commands plus the retained source endpoint produce 45 joint commands.
+        # Right 3: Match the left-arm final transition exactly: final_commands - 1
+        # intermediate commands plus the retained source endpoint.
         # Because coordinated L2/R2 have the same boundary and duration, L3/R3
         # begin on the same generated step and execute together.
         right_subtasks.append(
@@ -237,13 +247,13 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=final_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
-                description="Right arm interpolates for exactly 45 commands to the source demo's final actual joint pose",
+                source_joint_interpolation_commands=final_commands,
+                description="Right arm interpolates for 1.5 s to the source demo's final actual joint pose",
             )
         )
 
@@ -277,15 +287,15 @@ class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
               f"both_grasping -> pot_ready -> above_obj1 -> both_released -> "
               f"post_release_replay_done")
         print(f"  - Left arm:  {len(left_subtasks)} subtasks "
-              f"(approach+grasp, pick+rot, transport+place+retreat, final-joints[45cmd])")
+              f"(approach+grasp, pick+rot, transport+place+retreat, final-joints[{final_commands}cmd])")
         print(f"  - Right arm: {len(right_subtasks)} subtasks "
-              f"(approach, grasp+pick+rot, transport+place+retreat, final-joints[45cmd])")
+              f"(approach, grasp+pick+rot, transport+place+retreat, final-joints[{final_commands}cmd])")
         print(f"  - Constraints: SEQ(left[0]->right[0]), "
               f"COORD(left[1]<->right[1]), COORD(left[2]<->right[2])")
         print(f"  - Right approach source starts at right_motion_started "
-              f"(~30 frames after physical motion onset)")
+              f"(~1 s after physical motion onset)")
         print(f"  - Left-to-right gate: right approach starts after the left grasp frame")
-        print(f"  - Approach: left 30-step / right 50-step interpolation before retained source approach replay")
-        print(f"  - Transport handoff: shared forward waypoint selection + 20-step interpolation")
-        print(f"  - Tail: cooktop-frame replay for 30 frames after both release, "
-              f"then synchronized 45-command final-joint interpolation")
+        print(f"  - Approach: left {steps(1.0)}-step / right {steps(1.67)}-step interpolation before retained source approach replay")
+        print(f"  - Transport handoff: shared forward waypoint selection + {steps(0.67)}-step interpolation")
+        print(f"  - Tail: cooktop-frame replay for 1 s after both release, "
+              f"then synchronized {final_commands}-command final-joint interpolation")

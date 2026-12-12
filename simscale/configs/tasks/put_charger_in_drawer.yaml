@@ -59,13 +59,14 @@ modes:
   evaluation:
     sim:
       device: cpu
-    # Pick and open need 30 consecutive steps. Placement has its own stability window.
+    # Pick and open need 1 s of success. Placement has its own stability window.
     success:
-      pick_required_consecutive_steps: 30
-      open_required_consecutive_steps: 30
-      place_required_consecutive_steps: 1
+      pick_required_hold_s: 1.0
+      open_required_hold_s: 1.0
+      place_required_hold_s: 0.03
 
 # ---- Stage-success thresholds ---------------------------------------
+# Durations are in seconds and become control steps at the robot's own rate.
 success:
   charger_pick_height_m: 0.05
   drawer_open_threshold_m: 0.05            # one drawer must open past this (stage 2)
@@ -73,9 +74,9 @@ success:
   placement_margin_m: 0.005                # charger must clear init_z + this at placement check
   placement_stability_window_s: 1.0        # charger Z stable for this long
   placement_stability_tol_m: 0.02
-  pick_required_consecutive_steps: 8
-  open_required_consecutive_steps: 8
-  place_required_consecutive_steps: 8
+  pick_required_hold_s: 0.27
+  open_required_hold_s: 0.27
+  place_required_hold_s: 0.27
 
 # ---- MimicGen subtask signals ---------------------------------------
 mimic_signals:

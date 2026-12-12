@@ -76,9 +76,9 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             "placement_margin_m",
             "placement_stability_window_s",
             "placement_stability_tol_m",
-            "pick_required_consecutive_steps",
-            "open_required_consecutive_steps",
-            "place_required_consecutive_steps",
+            "pick_required_hold_s",
+            "open_required_hold_s",
+            "place_required_hold_s",
         }
         success = cfg.task_settings("success", required=required_keys)
         self.charger_pick_height_m = float(success["charger_pick_height_m"])
@@ -87,9 +87,9 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         self.placement_margin_m = float(success["placement_margin_m"])
         self.placement_stability_window_s = float(success["placement_stability_window_s"])
         self.placement_stability_tol_m = float(success["placement_stability_tol_m"])
-        self._pick_required = int(success["pick_required_consecutive_steps"])
-        self._open_required = int(success["open_required_consecutive_steps"])
-        self._place_required = int(success["place_required_consecutive_steps"])
+        self._pick_required = cfg.control_steps(success["pick_required_hold_s"])
+        self._open_required = cfg.control_steps(success["open_required_hold_s"])
+        self._place_required = cfg.control_steps(success["place_required_hold_s"])
         # Discard kwargs accepted by sibling task managers to avoid bubbling up to ManagerBasedRLEnv.
         kwargs.pop("pick_by_two_hands", None)
         kwargs.pop("check_gripper_release_for_ontop", None)

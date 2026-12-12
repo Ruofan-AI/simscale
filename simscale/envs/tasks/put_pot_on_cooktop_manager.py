@@ -54,16 +54,16 @@ class PutPotOnCooktopManager(YamBimanualEnv):
                 pick_by_two_hands (bool): Require both grippers for stage 1. Default True.
                 check_gripper_release_for_ontop (bool): Require gripper release for stage 2.
                     Default True.
-                is_evaluation_mode (bool): Use stricter 30-step threshold instead of 8.
+                is_evaluation_mode (bool): Use the longer evaluation on-top hold (1 s instead of 0.27 s).
                     Default False.
         """
         pick_by_two_hands = kwargs.pop('pick_by_two_hands', True)
         check_gripper_release_for_ontop = kwargs.pop('check_gripper_release_for_ontop', True)
         is_evaluation_mode = kwargs.pop('is_evaluation_mode', False)
         success = cfg.task_settings("success", required=(
-            "pick_lift_threshold_m", "pick_required_consecutive_steps",
+            "pick_lift_threshold_m", "pick_required_hold_s",
             "ontop_height_tolerance_m", "ontop_orientation_tolerance_rad",
-            "ontop_required_consecutive_steps_eval", "ontop_required_consecutive_steps_teleop",
+            "ontop_required_hold_s_eval", "ontop_required_hold_s_teleop",
         ))
         self._pick_lift_threshold_m = float(success["pick_lift_threshold_m"])
         self._ontop_height_tolerance_m = float(success["ontop_height_tolerance_m"])
@@ -114,10 +114,10 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         self._consecutive_pick_steps = torch.zeros(num_envs, dtype=torch.int32, device=self.device)
         self._consecutive_ontop_steps = torch.zeros(num_envs, dtype=torch.int32, device=self.device)
 
-        self._pick_required_consecutive_steps = int(success["pick_required_consecutive_steps"])
-        self._ontop_required_consecutive_steps = int(success[
-            "ontop_required_consecutive_steps_eval" if is_evaluation_mode
-            else "ontop_required_consecutive_steps_teleop"
+        self._pick_required_consecutive_steps = cfg.control_steps(success["pick_required_hold_s"])
+        self._ontop_required_consecutive_steps = cfg.control_steps(success[
+            "ontop_required_hold_s_eval" if is_evaluation_mode
+            else "ontop_required_hold_s_teleop"
         ])
 
         print(f"[INFO] PutPotOnCooktop Manager Environment initialized")
