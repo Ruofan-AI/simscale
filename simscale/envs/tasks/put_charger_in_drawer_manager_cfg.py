@@ -199,9 +199,12 @@ class PutChargerInDrawerSceneCfg(YamBimanualSceneCfg):
     )
 
     def build_from_spec(self, spec, *, renderer_cfg=None) -> None:
-        """Build the robot, then apply task-local right-arm contact tuning."""
+        """Build the robot, then apply task-local contact tuning to the right arm's articulation.
+
+        A robot whose arms share one articulation (OpenArm) gets the tuning on both arms.
+        """
         super().build_from_spec(spec, renderer_cfg=renderer_cfg)
-        spawn = self.right_arm.spawn
+        spawn = getattr(self, spec.manipulator("right_arm").articulation).spawn
         for articulation in iter_physics_fragments(spawn.articulation_props, PhysxArticulationCfg):
             articulation.solver_position_iteration_count = HANDLE_SOLVER_POSITION_ITERATIONS
             articulation.solver_velocity_iteration_count = HANDLE_SOLVER_VELOCITY_ITERATIONS
