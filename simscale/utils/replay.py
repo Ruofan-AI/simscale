@@ -53,27 +53,32 @@ class ReplayTimeline:
     pre-step states, sometimes including one extra terminal state. The saved
     policy joint observations distinguish these formats even at equal lengths.
     Timing is resolved per episode because one HDF5 can contain both layouts.
+
+    Args:
+        episode: Recorded episode.
+        robot: The replay env's runtime robot (``env.robot``); its arms locate each
+            manipulator's joints in the recorded articulation states by name.
     """
 
-    def __init__(self, episode):
+    def __init__(self, episode, robot):
         self.episode = episode
         self.states_before_actions = False
         obs = episode.data.get("obs", {})
-        arms = episode.data.get("states", {}).get("articulation", {})
+        articulations = episode.data.get("states", {}).get("articulation", {})
         count = len(episode.data["actions"])
         if not count:
             return
         same_index = []
         previous_index = []
         includes_terminal = False
-        for side in ("left", "right"):
-            joints = obs.get(f"{side}_arm_joint_pos")
-            states = arms.get(f"{side}_arm", {}).get("joint_position")
+        for arm in robot.arms.values():
+            joints = obs.get(f"{arm.name}_joint_pos")
+            states = articulations.get(arm.manipulator.articulation, {}).get("joint_position")
             if joints is None or states is None or joints.ndim != 2 or states.ndim != 2:
                 continue
-            if len(joints) != count or len(states) < count or states.shape[1] < joints.shape[1]:
+            if len(joints) != count or len(states) < count or states.shape[1] <= max(arm.arm_joint_ids):
                 continue
-            positions = states[:, :joints.shape[1]]
+            positions = states[:, arm.arm_joint_ids]
             same_index.append(torch.equal(joints, positions[:count]))
             previous_index.append(torch.equal(joints[1:], positions[:count - 1]))
             includes_terminal |= len(states) == count + 1
@@ -102,19 +107,20 @@ class ReplayTimeline:
             yield state, action
 
 
-PROPRIOCEPTION_TERMS = (
-    "left_arm_joint_pos", "left_gripper_state", "right_arm_joint_pos", "right_gripper_state",
-)
+def proprioception_terms(layout) -> tuple[str, ...]:
+    """Observation terms that make up ``observation.state``, in action-layout order."""
+    return tuple(term for m in layout.manipulators
+                 for term in (f"{m.name}_joint_pos", f"{m.side}_gripper_state"))
 
 
-def recorded_observations(observations, episodes, slots, step):
+def recorded_observations(spec, observations, episodes, slots, step):
     """Pair fresh images with source proprioception where it was recorded.
 
     Preserve the live simulator buffer and use its observations for missing
     terms. Batched replay may have inactive slots as shorter episodes finish.
     """
     policy = observations["policy"].copy()
-    for key in PROPRIOCEPTION_TERMS:
+    for key in proprioception_terms(spec.action_layout):
         if key not in policy:
             continue
         values = policy[key].clone()
@@ -226,7 +232,7 @@ def replay_state_batches(
             discard = recorder._discard_first_n_frames + recorder._discard_last_n_frames
             if any(count <= discard for count in lengths):
                 raise ValueError("Every replay episode must retain frames after trimming")
-            timelines = [ReplayTimeline(episode) for episode in episodes]
+            timelines = [ReplayTimeline(episode, env.robot) for episode in episodes]
 
             env.reset(seed=seed + selected[0], warm_up=False)
             recorder._recording_active = False
@@ -246,7 +252,7 @@ def replay_state_batches(
                 restore_scene(env.scene, state, env_ids, is_relative=True)
                 refresh_replay_observations(env, cameras, env_ids, num_renders=4 if step == 0 else 1)
                 actions[env_ids] = torch.stack([episodes[slot].get_action(step) for slot in active]).to(env.device)
-                frame = recorded_observations(env.obs_buf, episodes, active, step)
+                frame = recorded_observations(env.robot.spec, env.obs_buf, episodes, active, step)
                 recorder.record_frame(frame, actions, env_ids=active)
                 # Bound aggregate RGB memory independently of replay batch size.
                 if (step + 1) % max(1, 30 // len(slots)) == 0:
@@ -267,11 +273,12 @@ def replay_state_batches(
     return saved
 
 
-def validate_replay_prefix(root: Path, dataset, names: list[str], ids: list[int],
+def validate_replay_prefix(spec, root: Path, dataset, names: list[str], ids: list[int],
                            count: int, first: int, last: int, max_steps: int | None = None) -> None:
     """Validate existing actions and repair a missing final source-manifest row.
 
     Args:
+        spec (RobotSpec): The replay robot; its action layout orders ``observation.state``.
         root (Path): Existing LeRobot dataset directory.
         dataset: Open IsaacLab HDF5 handler exposing ``load_episode``.
         names (list[str]): Source episode names in HDF5 order.
@@ -291,6 +298,7 @@ def validate_replay_prefix(root: Path, dataset, names: list[str], ids: list[int]
     if len(rows) not in (count, max(0, count - 1)):
         raise ValueError("Replay source manifest does not match the committed episode prefix")
     info = json.loads((root / "meta/info.json").read_text())
+    terms = proprioception_terms(spec.action_layout)
     for output_id, source_id in enumerate(ids[:count]):
         episode = dataset.load_episode(names[source_id], "cpu")
         actions = episode.data["actions"].cpu().numpy()
@@ -299,7 +307,7 @@ def validate_replay_prefix(root: Path, dataset, names: list[str], ids: list[int]
         path = root / info["data_path"].format(episode_index=output_id,
                                               episode_chunk=output_id // info["chunks_size"])
         observations = episode.data.get("obs", {})
-        has_proprio = all(key in observations for key in PROPRIOCEPTION_TERMS)
+        has_proprio = all(key in observations for key in terms)
         columns = ["action", "observation.state"] if has_proprio else ["action"]
         table = pq.read_table(path, columns=columns)
         actual = np.asarray(table["action"].to_pylist())
@@ -309,7 +317,7 @@ def validate_replay_prefix(root: Path, dataset, names: list[str], ids: list[int]
             saved_state = np.asarray(table["observation.state"].to_pylist())
             expected_state = np.concatenate([
                 observations[key].reshape(len(actions), -1).cpu().numpy()
-                for key in PROPRIOCEPTION_TERMS
+                for key in terms
             ], axis=1)[first:length - last if last else length]
             if not np.array_equal(saved_state, expected_state):
                 raise ValueError(f"Existing replay episode {output_id} has different source proprioception")

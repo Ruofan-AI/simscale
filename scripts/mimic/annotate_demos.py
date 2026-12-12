@@ -121,7 +121,7 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
     """
     global current_action_index, skip_episode, is_paused
     
-    timeline = ReplayTimeline(episode)
+    timeline = ReplayTimeline(episode, env.robot)
     initial_state = timeline.before_action(0)
 
     # Check if states are available for state-based replay
