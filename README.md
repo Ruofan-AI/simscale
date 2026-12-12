@@ -464,7 +464,7 @@ OMNI_KIT_ACCEPT_EULA=YES uv run scripts/eval/evaluate.py \
   --episodes 10 --num-envs 10 --devices 0
 ```
 
-**Observations and actions.** By default, `inputs.images` contains `top_camera_rgb`, `left_wrist_camera_rgb`, and `right_wrist_camera_rgb` as uint8 tensors of shape `[batch, 240, 320, 3]`. `inputs.state` and each action contain 14 values in this order: left arm joints, left gripper, right arm joints, right gripper. Each arm has six joint angles in radians and one gripper position in meters. The gripper is −0.0475 when open and 0 when closed on the standard YAM. Convert relative or normalized model outputs to these absolute targets before returning them. [YAM action layout](simscale/robot/yam/action.py)
+**Observations and actions.** By default, `inputs.images` contains `top_camera_rgb`, `left_wrist_camera_rgb`, and `right_wrist_camera_rgb` as uint8 tensors of shape `[batch, 240, 320, 3]`. `inputs.state` and each action contain 14 values in this order: left arm joints, left gripper, right arm joints, right gripper. Each arm has six joint angles in radians and one gripper position in meters. The gripper is −0.0475 when open and 0 when closed on the standard YAM. Convert relative or normalized model outputs to these absolute targets before returning them. [Robot action layout](simscale/robot/manipulator.py)
 
 **Prediction timing.** Return `[batch, horizon, 14]` with at least `n_action_steps` actions, or `[batch, 14]` when `n_action_steps` is 1. You can also return the four named components: `left_arm`, `left_gripper`, `right_arm`, and `right_gripper`. History offsets count control steps backward; missing history repeats the first observation. Set `warmup_steps` to hold the current pose before the first action. If your model keeps memory, clear it in `on_episode_end(slot)` when that environment resets. `inputs.slots` identifies the environment rows in each inference batch.
 
@@ -1220,10 +1220,11 @@ simscale-dev/
 │   ├── robot/                         shared robot classes and YAM bindings
 │   │   ├── spec.py                    RobotSpec: IsaacLab-free view of a robot (links, joints, calibration)
 │   │   ├── robot.py                   generic Robot, Arm, EndEffector, Gripper, Finger (grasp detection)
+│   │   ├── manipulator.py             manipulator table and ActionLayout: action columns per arm and gripper
+│   │   ├── registry.py                robot name to its YAML config and articulation builder
 │   │   ├── bimanual_robot.py          BimanualRobot pairs the left and right arms
 │   │   └── yam/                       YAM-specific binding
 │   │       ├── yam.py                 YamRobot and build_yam_articulation (per-arm USD and drives)
-│   │       ├── action.py              YamActionLayout: arm and gripper indices in the 14-value action vector
 │   │       ├── arm/                   YAM arm USD and textures
 │   │       ├── workstation/           workstation USD and meshes
 │   │       └── calibration/           arm and camera calibration files
