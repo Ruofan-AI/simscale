@@ -1,4 +1,4 @@
-"""GPU-free tests that HangMugOnTree success reflects the final state.
+"""GPU-free tests that HangMugOnTree and PutChargerInDrawer success reflects the final state.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
@@ -10,6 +10,7 @@ from unittest import mock
 import torch
 
 from simscale.envs.tasks import hang_mug_on_tree_manager as mug_task
+from simscale.envs.tasks import put_charger_in_drawer_manager as charger_task
 
 HOLD_STEPS = 3
 TABLE_Z, MUG_INIT_Z = 0.75, 0.80
@@ -92,6 +93,85 @@ class MugTaskSuccess(unittest.TestCase):
     def test_pick_and_handover_stay_earned_after_the_mug_moves_on(self):
         env = mug_env()
         run_mug_steps(env, [(PICKED, HOLD_STEPS), (HANDED_OVER, HOLD_STEPS), (ON_TABLE, 5)])
+        self.assertTrue(bool(env.stage1_success[0]))
+        self.assertTrue(bool(env.stage2_success[0]))
+
+
+WINDOW = 4
+CHARGER_INIT_Z, DRAWER_Z, CABINET_Z, CABINET_HALF_H = 0.77, 0.85, 0.95, 0.20
+
+
+def charger_env():
+    """The state PutChargerInDrawerManager reads to judge success, for one environment, no assist."""
+    false = torch.zeros(1, dtype=torch.bool)
+    zero = torch.zeros(1, dtype=torch.int32)
+    cabinet = body([0.6, 0.0, CABINET_Z])
+    cabinet.data.joint_pos = types.SimpleNamespace(torch=torch.zeros(1, 2))
+    cls = charger_task.PutChargerInDrawerManager
+    env = types.SimpleNamespace(
+        num_envs=1, robot=types.SimpleNamespace(is_grasping=grasping(False, False)),
+        scene={"charger": body([0.4, 0.0, CHARGER_INIT_Z]), "cabinet": cabinet},
+        charger_init_z=CHARGER_INIT_Z, charger_pick_height_m=0.05, _cabinet_half_height=CABINET_HALF_H,
+        _drawer_joint_ids=torch.tensor([0, 1]), drawer_open_threshold_m=0.05, drawer_closed_threshold_m=0.03,
+        placement_margin_m=0.005, placement_stability_tol_m=0.02,
+        _placement_window_frames=WINDOW, _charger_z_history=torch.zeros(1, WINDOW), _charger_z_history_idx=0,
+        _frames_since_reset=zero.clone(),
+        _pick_required=HOLD_STEPS, _open_required=HOLD_STEPS, _place_required=HOLD_STEPS,
+        stage1_success=false.clone(), stage2_success=false.clone(), stage3_success=false.clone(),
+        _prev_stage1_success=false.clone(), _prev_stage2_success=false.clone(), _prev_stage3_success=false.clone(),
+        _consecutive_pick_steps=zero.clone(), _consecutive_open_steps=zero.clone(),
+        _consecutive_place_steps=zero.clone(),
+    )
+    env._update_charger_z_history = types.MethodType(cls._update_charger_z_history, env)
+    env._charger_placed_in_drawer = types.MethodType(cls._charger_placed_in_drawer, env)
+    return env
+
+
+# (left grasp, charger z, drawer opening m) per phase.
+LIFTED = (True, CHARGER_INIT_Z + 0.15, 0.0)
+OPENED = (True, CHARGER_INIT_Z + 0.15, 0.20)
+IN_OPEN_DRAWER = (False, DRAWER_Z, 0.20)
+IN_CLOSED_DRAWER = (False, DRAWER_Z, 0.0)
+ON_TABLE_DRAWER_CLOSED = (False, CHARGER_INIT_Z, 0.0)
+
+
+def run_charger_steps(env, phases):
+    """Step the stage logic through (phase, steps) pairs; return task success after each step."""
+    history = []
+    for (left, z, opening), steps in phases:
+        env.robot.is_grasping = grasping(left, False)
+        env.scene["charger"] = body([0.6, 0.0, z])
+        env.scene["cabinet"].data.joint_pos.torch[0, 1] = opening
+        for _ in range(steps):
+            charger_task.PutChargerInDrawerManager.update_stage_success(env)
+            history.append(bool(charger_task.PutChargerInDrawerManager.get_task_success(env)[0]))
+    return history
+
+
+class ChargerTaskSuccess(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(
+            charger_task, "check_pick_success", side_effect=lambda env, *a, **k: env.robot.is_grasping()[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_success_with_charger_in_closed_drawer(self):
+        history = run_charger_steps(
+            charger_env(), [(LIFTED, HOLD_STEPS), (OPENED, HOLD_STEPS), (IN_OPEN_DRAWER, 10),
+                            (IN_CLOSED_DRAWER, 1)])
+        self.assertFalse(any(history[:-1]))
+        self.assertTrue(history[-1])
+
+    def test_charger_knocked_out_before_close_is_failure(self):
+        env = charger_env()
+        run_charger_steps(env, [(LIFTED, HOLD_STEPS), (OPENED, HOLD_STEPS), (IN_OPEN_DRAWER, 10)])
+        self.assertTrue(bool(env.stage3_success[0]))
+        history = run_charger_steps(env, [(ON_TABLE_DRAWER_CLOSED, 10)])
+        self.assertFalse(any(history))
+
+    def test_pick_and_open_stay_earned_after_drawer_closes(self):
+        env = charger_env()
+        run_charger_steps(env, [(LIFTED, HOLD_STEPS), (OPENED, HOLD_STEPS), (ON_TABLE_DRAWER_CLOSED, 5)])
         self.assertTrue(bool(env.stage1_success[0]))
         self.assertTrue(bool(env.stage2_success[0]))
 
