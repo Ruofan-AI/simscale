@@ -179,9 +179,11 @@ import contextlib
 
 from isaaclab.utils.datasets import HDF5DatasetFileHandler
 from isaaclab.sensors import Camera
+from simscale.domain_randomization.draw import append_lerobot_row, truncate_lerobot_rows
 from simscale.utils.replay import (
     ReplayTimeline,
     disable_replay_hdf5_recording,
+    episode_dr_draw,
     recorded_observations,
     refresh_replay_observations,
     replay_state_batches,
@@ -464,6 +466,7 @@ def main():
         for episode_index in range(recorder.episode_count):
             recorder._encode_replay_episode_and_cleanup(episode_index)
         episode_ids_to_replay = episode_ids_to_replay[recorder.episode_count:]
+        truncate_lerobot_rows(Path(args.output_root), recorder.episode_count)
         print(f"[INFO] Preserved {recorder.episode_count} episodes; replaying {len(episode_ids_to_replay)} remaining")
     cameras = [sensor for sensor in task_env.scene.sensors.values() if isinstance(sensor, Camera)]
     # LeRobot recommends four PNG writers per camera. Flushes below bound their
@@ -611,9 +614,12 @@ def main():
 
             # Export this episode now (videos encoded later at consolidation).
             if not args.diagnostics_only:
-                task_env.lerobot_recorder.save_streamed_replay_episode(
+                saved = task_env.lerobot_recorder.save_streamed_replay_episode(
                     max_pending_video_encodes=args.replay_max_pending_video_encodes,
                 )
+                draw = episode_dr_draw(task_env, episode_data, 0)
+                if saved and draw:
+                    append_lerobot_row(Path(args.output_root), task_env.lerobot_recorder.episode_count - 1, draw)
             replayed_count += 1
             # task_env.reset_task()
     

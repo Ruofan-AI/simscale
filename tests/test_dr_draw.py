@@ -7,6 +7,7 @@ import json
 import tempfile
 import types
 import unittest
+from pathlib import Path
 
 import torch
 import warp as wp
@@ -16,9 +17,12 @@ from pxr import Usd, UsdLux
 
 from simscale.configs import loader
 from simscale.domain_randomization import DomainRandomizationManager, build_domain_randomization_cfg
-from simscale.domain_randomization.draw import HDF5_KEY, from_recorded
+from simscale.domain_randomization.draw import (
+    HDF5_KEY, append_lerobot_row, from_recorded, read_lerobot_rows, truncate_lerobot_rows,
+)
 from simscale.envs.tasks.yam_bimanual_env_cfg import _arm_drive_gains_are_zero
 from simscale.utils.physics_events import randomize_rigid_body_friction, read_physics_draw
+from simscale.utils.replay import episode_dr_draw
 
 TASK = "PutPotOnCooktop-Mimic-v0"
 OPENARM = {"robot": {"name": "openarm"}}
@@ -239,6 +243,29 @@ class VisualDraw(unittest.TestCase):
         for _ in range(30):
             manager.maybe_apply_randomization_on_step()
         self.assertNotEqual(intensity(env), first)
+
+
+class ExportedDraw(unittest.TestCase):
+    def test_export_row_joins_source_physics_and_export_visuals(self):
+        episode = types.SimpleNamespace(data={HDF5_KEY: {"physics": {"pot": {"mass": torch.tensor([[1.6]])}}}})
+        manager = types.SimpleNamespace(is_enabled=True, last_draw={1: {"lighting": {"intensity": [700.0]}}})
+        draw = episode_dr_draw(types.SimpleNamespace(_domain_rand_manager=manager), episode, 1)
+        self.assertAlmostEqual(draw["physics"]["pot"]["mass"][0], 1.6, places=6)
+        self.assertEqual(draw["visual"], {"lighting": {"intensity": [700.0]}})
+
+    def test_nothing_randomized_means_no_row(self):
+        disabled = types.SimpleNamespace(is_enabled=False, last_draw={})
+        episode = types.SimpleNamespace(data={"actions": torch.zeros(3, 2)})
+        self.assertEqual(episode_dr_draw(types.SimpleNamespace(_domain_rand_manager=disabled), episode, 0), {})
+
+    def test_lerobot_rows_and_resume_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(3):
+                append_lerobot_row(Path(tmp), index, {"visual": {"lighting": {"intensity": [float(index)]}}})
+            truncate_lerobot_rows(Path(tmp), 2)
+            rows = read_lerobot_rows(Path(tmp))
+        self.assertEqual(sorted(rows), [0, 1])
+        self.assertEqual(rows[1]["visual"]["lighting"]["intensity"], [1.0])
 
 
 if __name__ == "__main__":
