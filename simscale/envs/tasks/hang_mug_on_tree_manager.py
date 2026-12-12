@@ -1,7 +1,8 @@
 """HangMugOnTree task environment: pick a mug, hand it over, and hang it on a tree.
 
 Three-stage bimanual task implemented with IsaacLab's ManagerBasedRLEnv framework.
-Stage flags latch True once earned and are cleared on episode reset.
+Pick and handover flags latch once earned; the hang flag holds only while the mug
+hangs on the tree. All clear on episode reset.
 """
 
 import os
@@ -47,6 +48,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
                         Once latched, stays True for the episode.
     Stage 3 (Hang):     Mug near tree (XY), elevated above table (Z), both grippers
                         released, stays for consecutive steps (proving it's hanging).
+                        Holds only while the mug still hangs.
     """
 
     def __init__(self, cfg: HangMugOnTreeManagerEnvCfg, render_mode: str | None = None, **kwargs):
@@ -240,12 +242,13 @@ class HangMugOnTreeManager(YamBimanualEnv):
         }
 
     def update_stage_success(self):
-        """Evaluate and latch the three task stages each control step.
+        """Evaluate the three task stages each control step.
 
         The pick stage latches after the left arm holds the mug above its lift
         threshold for the configured number of steps. Handover requires the
         right arm to hold the elevated mug after the left arm releases it.
-        Hanging requires sustained placement near the tree at a stable height.
+        Hanging requires sustained placement near the tree at a stable height,
+        and holds only while the mug stays there. Pick and handover latch.
         The task settings control the thresholds and the final gripper-release check.
         """
         # Engage the configured left grasp assist during pickup and keep it active
@@ -304,44 +307,36 @@ class HangMugOnTreeManager(YamBimanualEnv):
             self.stage2_success |= (self._consecutive_handover_steps >= self._handover_required_consecutive_steps)
 
         # Stage 3: mug near tree XY, elevated, both grippers released, Z-stable.
-        # Only checked after stage 2 is latched. Mug Z must stay within
+        # Checked once stage 2 has latched. Mug Z must stay within
         # _hang_stability_threshold of the anchor set on the first hang frame.
-        if torch.any(self.stage2_success & ~self.stage3_success):
-            hang_success = check_hang_success(
-                self,
-                SceneEntityCfg("mug"),
-                SceneEntityCfg("mug_tree"),
-                mug_height=self.mug_height,
-                table_z=self._table_z,
-                xy_tolerance=self.hang_xy_tolerance,
-                min_hang_height=self._hang_min_height_m,
-                check_gripper_release=self.check_gripper_release_for_hang,
-                gripper_release_mode="both",
-                grasp=self.robot
-            )
+        # Hang does not latch: the mug must still hang now. Generation keeps moving
+        # the arms after the hang, and a mug knocked off the tree is not a success.
+        hang_success = check_hang_success(
+            self,
+            SceneEntityCfg("mug"),
+            SceneEntityCfg("mug_tree"),
+            mug_height=self.mug_height,
+            table_z=self._table_z,
+            xy_tolerance=self.hang_xy_tolerance,
+            min_hang_height=self._hang_min_height_m,
+            check_gripper_release=self.check_gripper_release_for_hang,
+            gripper_release_mode="both",
+            grasp=self.robot
+        ) & self.stage2_success
 
-            mask_check = self.stage2_success & ~self.stage3_success
+        mug_pos = self.scene["mug"].data.root_pos_w.torch
 
-            mug_pos = self.scene["mug"].data.root_pos_w.torch
+        # Record the mug position as stability anchor on the first frame of each hang attempt.
+        # Only the Z component is checked; XY drift from dangling is ignored.
+        newly_starting = hang_success & (self._consecutive_hang_steps == 0)
+        self._stage3_anchor_mug_pos[newly_starting] = mug_pos[newly_starting]
 
-            # Record the mug position as stability anchor on the first frame of each hang attempt.
-            # Only the Z component is checked; XY drift from dangling is ignored.
-            newly_starting = mask_check & hang_success & (self._consecutive_hang_steps == 0)
-            self._stage3_anchor_mug_pos[newly_starting] = mug_pos[newly_starting]
-
-            dz = torch.abs(mug_pos[:, 2] - self._stage3_anchor_mug_pos[:, 2])
-            stable = dz < self._hang_stability_threshold
-
-            mask_increment = mask_check & hang_success & (
-                (self._consecutive_hang_steps == 0) | stable
-            )
-            mask_reset = mask_check & (
-                ~hang_success
-                | ((self._consecutive_hang_steps > 0) & ~stable)
-            )
-            self._consecutive_hang_steps[mask_increment] += 1
-            self._consecutive_hang_steps[mask_reset] = 0
-            self.stage3_success |= (self._consecutive_hang_steps >= self._hang_required_consecutive_steps)
+        dz = torch.abs(mug_pos[:, 2] - self._stage3_anchor_mug_pos[:, 2])
+        holding = hang_success & ((self._consecutive_hang_steps == 0) | (dz < self._hang_stability_threshold))
+        self._consecutive_hang_steps = torch.where(
+            holding, self._consecutive_hang_steps + 1, torch.zeros_like(self._consecutive_hang_steps)
+        )
+        self.stage3_success = self._consecutive_hang_steps >= self._hang_required_consecutive_steps
 
         changed = (
             torch.any(self.stage1_success != self._prev_stage1_success)
@@ -362,7 +357,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._prev_stage3_success = self.stage3_success.clone()
 
     def get_task_success(self):
-        """Return per-env task success: True iff all three stages are latched.
+        """Return per-env task success: picked, handed over, and the mug hangs now.
 
         Returns:
             Boolean tensor of shape (num_envs,).
@@ -384,7 +379,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         pre_step_stage3 = self.stage3_success.clone()
 
         # This must run before YamBimanualEnv.step applies the incoming gripper target so an
-        # opening left hand can never drag a mug that is still welded to left link_6.
+        # opening left hand can never drag a mug that is still welded to the left attach body.
         self._release_left_assist_before_opening(actions)
 
         obs, reward, terminated, truncated, info = super().step(actions)
@@ -428,7 +423,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         Returns:
             Tuple of (obs_dict, extras).
         """
-        # Clear latched stage flags only for the envs being reset (env_ids=None resets all).
+        # Clear stage flags only for the envs being reset (env_ids=None resets all).
         self.reset_success_check(env_ids)
         obs_dict, extras = super().reset(warm_up=warm_up, seed=seed, env_ids=env_ids, options=options)
         n_reset = self.num_envs if env_ids is None else len(env_ids)
