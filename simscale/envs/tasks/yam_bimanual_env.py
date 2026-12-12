@@ -535,7 +535,6 @@ class YamBimanualEnv(ManipulationEnv):
             self.configure_for_lerobot_recording(
                 output_dir=cfg._lerobot_output_root,
                 repo_id=f"local/{output_name}",
-                fps=30,
                 task_name=task_name,
                 resume=bool(getattr(cfg, "_resume_lerobot_recording", False)),
             )

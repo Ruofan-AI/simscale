@@ -51,8 +51,8 @@ parser.add_argument("--output_root", type=str, default=os.path.join(ROOT_DIR, "r
 parser.add_argument("--observation_modalities", type=str, default="rgb,proprioception",
                     help="Comma-separated observation modalities (default: rgb,proprioception for LeRobot format)")
 add_camera_resolution_args(parser)
-parser.add_argument("--fps", type=int, default=30,
-                    help="FPS for dataset (should match simulation decimation rate)")
+parser.add_argument("--fps", type=int, default=None,
+                    help="FPS for dataset (default: the robot's control rate)")
 parser.add_argument("--replay_mode", choices=["state", "action"], default="state",
                     help="state: restore recorded state each step. action: reset once, then step recorded actions through physics.")
 parser.add_argument(
