@@ -20,8 +20,8 @@ import simscale.utils.mimic_patches as mimic_utils
 from simscale.envs.mimic.yam_mimic_env import YamMimicEnv
 
 from simscale.envs.tasks.hang_mug_on_tree_manager import HangMugOnTreeManager
+from simscale.configs import table_position
 from simscale.envs.tasks.yam_bimanual_env import make_mimic_env
-from simscale.robot.yam import ROBOT
 from .hang_mug_on_tree_mimic_env_cfg import HangMugOnTreeMimicEnvCfg
 
 
@@ -117,6 +117,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
 
         super().__init__(cfg, **kwargs)
 
+        self._mug_hung_min_z = table_position()[2] + self.mug_height / 2.0 + 0.05
         self._subtask_latch_left_grasping = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._subtask_latch_mug_transported = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._subtask_latch_right_handover_motion_started = torch.zeros(
@@ -530,9 +531,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         xy_dist = torch.norm(mug_pos[:, :2] - tree_pos[:, :2], dim=-1)
         xy_aligned = xy_dist < self.hang_xy_tolerance
 
-        from simscale.robot.yam import ROBOT
-        min_z = ROBOT.table_position[2] + self.mug_height / 2.0 + 0.05
-        elevated = mug_pos[:, 2] > min_z
+        elevated = mug_pos[:, 2] > self._mug_hung_min_z
 
         _, right_grasping = self.robot.is_grasping(
             normal_force_thresh=0.1, env_ids=None,

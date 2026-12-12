@@ -16,7 +16,7 @@ from .yam_bimanual_env import YamBimanualEnv, make_task_env
 from .put_pot_on_cooktop_manager_cfg import TASK_NAME, PutPotOnCooktopManagerEnvCfg
 from simscale.utils.task_logic import check_pick_success, check_ontop_success
 from simscale.utils.assets import load_asset_size, OBJ_Z_OFFSET
-from simscale.robot.yam import ROBOT
+from simscale.configs import table_position
 
 
 def make_put_pot_on_cooktop_env(**kwargs):
@@ -74,7 +74,7 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         usd_path_0 = cfg.scene.pot.spawn.usd_path
         size_info_0 = load_asset_size(os.path.dirname(usd_path_0))
         pot_height = size_info_0['size']['z']
-        self.pot_init_z = ROBOT.table_position[2] + pot_height / 2.0 + OBJ_Z_OFFSET
+        self.pot_init_z = table_position()[2] + pot_height / 2.0 + OBJ_Z_OFFSET
         self.pot_bottom_z_offset = float(
             size_info_0.get('min', [0.0, 0.0, -pot_height / 2.0])[2]
         )
@@ -82,7 +82,7 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         usd_path_1 = cfg.scene.cooktop.spawn.usd_path
         size_info_1 = load_asset_size(os.path.dirname(usd_path_1))
         cooktop_height = size_info_1['size']['z']
-        self.cooktop_init_z = ROBOT.table_position[2] + cooktop_height / 2.0 + OBJ_Z_OFFSET
+        self.cooktop_init_z = table_position()[2] + cooktop_height / 2.0 + OBJ_Z_OFFSET
         self.cooktop_top_z_offset = float(
             size_info_1.get('max', [0.0, 0.0, cooktop_height / 2.0])[2]
         )

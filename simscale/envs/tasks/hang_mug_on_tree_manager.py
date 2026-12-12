@@ -17,7 +17,8 @@ from .hang_mug_on_tree_manager_cfg import TASK_NAME, HangMugOnTreeManagerEnvCfg
 from simscale.utils.task_logic import check_pick_success, check_hang_success
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.assets import load_asset_size, OBJ_Z_OFFSET
-from simscale.robot.yam import ROBOT, YamActionLayout
+from simscale.configs import table_position
+from simscale.robot.yam import YamActionLayout
 
 
 def make_hang_mug_on_tree_env(**kwargs):
@@ -78,13 +79,14 @@ class HangMugOnTreeManager(YamBimanualEnv):
         asset_folder_0 = os.path.dirname(usd_path_0)
         size_info_0 = load_asset_size(asset_folder_0)
         mug_height = size_info_0['size']['z']
-        self.mug_init_z = ROBOT.table_position[2] + mug_height / 2.0 + OBJ_Z_OFFSET
+        self._table_z = table_position()[2]
+        self.mug_init_z = self._table_z + mug_height / 2.0 + OBJ_Z_OFFSET
 
         usd_path_1 = cfg.scene.mug_tree.spawn.usd_path
         asset_folder_1 = os.path.dirname(usd_path_1)
         size_info_1 = load_asset_size(asset_folder_1)
         mug_tree_height = size_info_1['size']['z']
-        self.mug_tree_init_z = ROBOT.table_position[2] + mug_tree_height / 2.0 + OBJ_Z_OFFSET
+        self.mug_tree_init_z = self._table_z + mug_tree_height / 2.0 + OBJ_Z_OFFSET
 
         self.mug_height = mug_height
         self.mug_tree_height = mug_tree_height
@@ -308,7 +310,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
                 SceneEntityCfg("mug"),
                 SceneEntityCfg("mug_tree"),
                 mug_height=self.mug_height,
-                table_z=ROBOT.table_position[2],
+                table_z=self._table_z,
                 xy_tolerance=self.hang_xy_tolerance,
                 min_hang_height=self._hang_min_height_m,
                 check_gripper_release=self.check_gripper_release_for_hang,

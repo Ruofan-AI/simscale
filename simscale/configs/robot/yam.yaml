@@ -61,12 +61,6 @@ cameras:
     intrinsics: {fx: 390.108795, fy: 389.668854, cx: 324.478882, cy: 242.117706}
     lerobot_key: right_rgb
 
-# Table top-surface position + corner extents (world frame).
-table:
-  position: [0.6505, 0.0, 0.7517]
-  bottom_left: [0.2995, 0.55, 0.7517]    # left arm + (4.7cm front, 24.5cm left)
-  top_right: [1.0015, -0.55, 0.7517]     # left arm + (74.9cm front, 85.5cm right)
-
 # Finger pad geometry in each finger link's frame (meters). lf/rf name the left
 # and right finger. Keypoints list the tip and two base corners.
 fingers:

@@ -54,9 +54,17 @@ class RecordingCfg(_Strict):
     discard_last_n_frames: int
 
 
+class TableCfg(_Strict):
+    """Table top-surface position and corners in the world frame (meters)."""
+    position: tuple[float, float, float]
+    bottom_left: tuple[float, float, float]
+    top_right: tuple[float, float, float]
+
+
 class WorkstationCfg(_Strict):
-    """Workstation asset used by the task scene."""
+    """Workstation asset used by the task scene, and its table geometry."""
     asset: str = Field(min_length=1)
+    table: TableCfg
 
 
 # ---- Domain randomization -------------------------------------------

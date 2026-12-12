@@ -40,6 +40,11 @@ def list_env_names() -> list:
     return sorted(loader._build_env_index().keys())
 
 
+def table_position() -> tuple:
+    """World position ``(x, y, z)`` of the default workstation's table top surface."""
+    return tuple(get_task_config(None)["workstation"]["table"]["position"])
+
+
 def resolve_workstation_usd_path(asset: str) -> str:
     """Resolve a configured workstation file or a folder with one root USD.
 

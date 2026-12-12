@@ -30,7 +30,7 @@ from .put_charger_in_drawer_manager_cfg import TASK_NAME, PutChargerInDrawerMana
 from simscale.utils.assets import load_asset_size
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.task_logic import check_pick_success
-from simscale.robot.yam import ROBOT
+from simscale.configs import table_position
 from simscale.robot.yam.action import YamActionLayout
 
 
@@ -99,7 +99,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         charger_size_info = load_asset_size(os.path.dirname(charger_usd_path))
         self.charger_height = float(charger_size_info["size"]["z"])
         self.charger_init_z = (
-            ROBOT.table_position[2]
+            table_position()[2]
             + self.charger_height / 2.0
             + cfg.object_spawn_z_offset_m
         )
@@ -111,7 +111,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         self.cabinet_width = float(cabinet_size_info["size"]["y"])
         self.cabinet_height = float(cabinet_size_info["size"]["z"])
         self.cabinet_init_z = (
-            ROBOT.table_position[2]
+            table_position()[2]
             + self.cabinet_height / 2.0
             + cfg.object_spawn_z_offset_m
         )
