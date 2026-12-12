@@ -10,7 +10,6 @@ from .action import YamActionLayout
 from .yam import (
     ROBOT,
     build_articulations,
-    build_yam_articulation,
     YAM_DIR,
     YAM_STATION_ONLY_DIR,
     YamRobot,
@@ -19,7 +18,6 @@ from .yam import (
 __all__ = [
     "ROBOT",
     "build_articulations",
-    "build_yam_articulation",
     "YAM_DIR",
     "YAM_STATION_ONLY_DIR",
     "YamRobot",

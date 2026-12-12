@@ -6,11 +6,6 @@ gripper:
   # Baseline finger friction on both arms; grasp assist restores this value.
   # Static and dynamic coefficients are equal, with average combine mode.
   finger_friction: 2.0
-  # Tasks can select another gripper through robot.gripper.model.
-  model: yam                         # shipped linear gripper
-  models:
-    yam:
-      usd_file: yam.usd
   left_finger_open_pos: -0.0475
   left_finger_closed_pos: 0.0
   right_finger_open_pos: -0.0475
