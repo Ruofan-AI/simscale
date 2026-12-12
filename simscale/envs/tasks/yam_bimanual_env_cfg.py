@@ -25,13 +25,11 @@ from simscale.configs import table_position
 from simscale.envs.manipulation_env_cfg import ManipulationEnvCfg
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.domain_randomization import DomainRandomizationCfg
-from simscale.robot.yam import ROBOT
 from simscale.utils.assets import OBJ_Z_OFFSET, find_contact_body_link, get_asset_usd_path, load_asset_size
 from simscale.utils.perception import extract_background_mask, joint_positions
 from simscale.configs.schema import validate_observation_modalities
 from simscale.utils.physics_events import set_rigid_body_friction
 
-_FINGER_BODY_NAMES = [finger["link"] for finger in ROBOT.fingers.values()]
 
 
 
@@ -79,55 +77,9 @@ class ObservationsCfg:
 
 @configclass
 class BaseEventsCfg:
-    """Shared robot-material startup events and reset events."""
-
-    startup_left_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("left_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    startup_right_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("right_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    reset_left_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="reset",
-        params={
-            "asset_cfg": SceneEntityCfg("left_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    reset_right_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="reset",
-        params={
-            "asset_cfg": SceneEntityCfg("right_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
+    """Shared reset events. ``configure_robot`` adds the per-manipulator robot events:
+    ``reset_robot_arms_<side>`` (arm-joint offsets), finger friction at startup and reset,
+    and optional controller-gain randomization."""
 
     # reset_joint_targets=True prevents the robot from resuming motion toward stale
     # joint targets after a reset.
@@ -135,26 +87,6 @@ class BaseEventsCfg:
         func=mdp.reset_scene_to_default,
         mode="reset",
         params={"reset_joint_targets": True}
-    )
-
-    reset_robot_arms_left = EventTermCfg(
-        func=mdp.reset_joints_by_offset,
-        mode="reset",
-        params={
-            "position_range": (0.0, 0.0),
-            "velocity_range": (0.0, 0.0),
-            "asset_cfg": SceneEntityCfg("left_arm"),
-        },
-    )
-
-    reset_robot_arms_right = EventTermCfg(
-        func=mdp.reset_joints_by_offset,
-        mode="reset",
-        params={
-            "position_range": (0.0, 0.0),
-            "velocity_range": (0.0, 0.0),
-            "asset_cfg": SceneEntityCfg("right_arm"),
-        },
     )
 
 
@@ -228,7 +160,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             self.scene.replicate_physics = False
 
     def configure_robot(self, spec, *, renderer_cfg=None) -> None:
-        """Make this config the given robot's: articulations, actions and observations.
+        """Make this config the given robot's: articulations, actions, observations, events.
 
         Everything robot-dependent is generated from the manipulator table, so no task
         or base config names a joint, body or articulation. Call it once, before contact
@@ -251,6 +183,29 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             setattr(self.actions, f"{m.side}_gripper_action", mdp.JointPositionActionCfg(
                 asset_name=m.articulation, joint_names=[m.gripper.command_joint], preserve_order=True,
                 scale=1.0, use_default_offset=False))
+
+            arm_joints = SceneEntityCfg(m.articulation, joint_names=list(m.arm_joints), preserve_order=True)
+            setattr(self.events, f"reset_robot_arms_{m.side}", EventTermCfg(
+                func=mdp.reset_joints_by_offset, mode="reset",
+                params={"position_range": (0.0, 0.0), "velocity_range": (0.0, 0.0), "asset_cfg": arm_joints}))
+
+            if spec.finger_friction is not None:
+                for event_mode in ("startup", "reset"):
+                    setattr(self.events, f"{event_mode}_{m.name}_finger_friction", EventTermCfg(
+                        func=set_rigid_body_friction, mode=event_mode,
+                        params={"asset_cfg": SceneEntityCfg(m.articulation),
+                                "body_names": [finger.body for finger in m.fingers],
+                                "static_friction": spec.finger_friction,
+                                "dynamic_friction": spec.finger_friction,
+                                "verbose": False}))
+
+            gains = spec.controller_randomization
+            setattr(self.events, f"reset_{m.name}_controller_gains", None if gains is None else EventTermCfg(
+                func=mdp.randomize_actuator_gains, mode="reset",
+                params={"asset_cfg": arm_joints,
+                        "stiffness_distribution_params": gains["kp_scale"],
+                        "damping_distribution_params": gains["kd_scale"],
+                        "operation": "scale", "distribution": "uniform"}))
 
     def disable_camera_rendering(self) -> None:
         """Replace render-producing sensors with bare USD camera prims.
@@ -654,48 +609,11 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         Args:
             init_joint_pos_randomization (float): Maximum joint noise magnitude in radians (+/-).
         """
-        if hasattr(self.events, 'reset_robot_arms_left'):
-            self.events.reset_robot_arms_left.params["position_range"] = (-init_joint_pos_randomization, init_joint_pos_randomization)
-        if hasattr(self.events, 'reset_robot_arms_right'):
-            self.events.reset_robot_arms_right.params["position_range"] = (-init_joint_pos_randomization, init_joint_pos_randomization)
+        for m in self._robot_spec.manipulators:
+            getattr(self.events, f"reset_robot_arms_{m.side}").params["position_range"] = (
+                -init_joint_pos_randomization, init_joint_pos_randomization)
 
         print(f"[INFO] Joint randomization configured: +-{init_joint_pos_randomization} rad")
-
-    def configure_controller_randomization(self, robot_spec) -> None:
-        """Sample six arm-joint gains from nominal values on each episode reset."""
-        ranges = robot_spec.controller_randomization
-        for side in ("left", "right"):
-            event = None
-            if ranges is not None:
-                event = EventTermCfg(
-                    func=mdp.randomize_actuator_gains,
-                    mode="reset",
-                    params={
-                        "asset_cfg": SceneEntityCfg(f"{side}_arm", joint_names=["joint[1-6]"]),
-                        "stiffness_distribution_params": ranges["kp_scale"],
-                        "damping_distribution_params": ranges["kd_scale"],
-                        "operation": "scale",
-                        "distribution": "uniform",
-                    },
-                )
-            setattr(self.events, f"reset_{side}_arm_controller_gains", event)
-
-    def configure_finger_friction(self, robot_spec) -> None:
-        """Apply the robot's finger friction to both arms at startup and reset."""
-        event_names = (
-            "startup_left_arm_finger_friction",
-            "startup_right_arm_finger_friction",
-            "reset_left_arm_finger_friction",
-            "reset_right_arm_finger_friction",
-        )
-
-        friction = robot_spec.finger_friction
-        body_names = [finger["link"] for finger in robot_spec.fingers.values()]
-        for event_name in event_names:
-            event_cfg = getattr(self.events, event_name)
-            event_cfg.params["body_names"] = body_names
-            event_cfg.params["static_friction"] = friction
-            event_cfg.params["dynamic_friction"] = friction
 
     def configure_observation_modalities(self, observation_modalities: list[str], **kwargs):
         """Attach observation terms for the requested sensor modalities.
