@@ -1,13 +1,11 @@
 # Shared settings. Task and variant settings override these defaults; each
 # layer's selected mode takes precedence within that layer. Call-site overrides apply last.
-# Robot calibration and controller defaults live in robot/yam.yaml.
+# Robot calibration, controller defaults and timing live in robot/yam.yaml.
 
 # ---- Simulation / execution -----------------------------------------
-# Control rate = 1 / (dt × decimation). Device and environment count vary by mode.
+# Physics and control rates are robot-owned (simulation: in robot/<name>.yaml).
+# Device and environment count vary by mode.
 sim:
-  dt: 0.00833333333333          # 1/120 s  -> 120 Hz physics
-  decimation: 4                 # 120 Hz / 4 = 30 Hz control
-  render_interval: 4
   enable_scene_query_support: true
   physx:
     min_position_iteration_count: 16

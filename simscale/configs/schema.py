@@ -25,10 +25,10 @@ class PhysxCfg(_Strict):
 
 
 class SimCfg(_Strict):
-    """Simulation and control rates, device, environment count and episode limit."""
-    dt: float
-    decimation: int
-    render_interval: int
+    """Scene query, solver, device, environment count and episode limit.
+
+    Physics and control rates are robot facts (``simulation:`` in configs/robot/<name>.yaml).
+    """
     enable_scene_query_support: bool
     physx: PhysxCfg
     episode_length_s: float

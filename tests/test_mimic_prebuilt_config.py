@@ -10,11 +10,16 @@ import simscale.envs.mimic.hang_mug_on_tree_mimic_env as mug
 import simscale.envs.mimic.put_pot_on_cooktop_mimic_env as pot
 from simscale.envs.mimic.hang_mug_on_tree_mimic_env_cfg import HangMugOnTreeMimicEnvCfg
 from simscale.envs.mimic.put_pot_on_cooktop_mimic_env_cfg import PutPotOnCooktopMimicEnvCfg
+from simscale.robot.spec import get_robot
 
 
 def _env_cfg(module, env_class_name, make, cfg_class, **kwargs):
-    """Call a registered Mimic factory with a supplied config and return the config its env receives."""
+    """Call a registered Mimic factory with a supplied config and return the config its env receives.
+
+    A caller supplies a config that it built and made the robot's, since the robot sets the timing.
+    """
     cfg = cfg_class()
+    cfg.configure_robot(get_robot("yam"))
     with mock.patch.object(module, env_class_name, lambda cfg, **_: cfg):
         return make(cfg=cfg, **kwargs)
 

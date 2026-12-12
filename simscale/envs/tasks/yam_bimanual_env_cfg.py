@@ -1,10 +1,11 @@
-"""YAM bimanual task-environment configuration.
+"""Bimanual task-environment configuration.
 
-Defines the YAM action, observation, and event specifications and ``YamBimanualEnvCfg``,
-which carries the simulation/physics defaults, the YAM scene, and the per-mode configuration
-helpers (teleoperation, replay, data generation, policy evaluation) used by every YAM task.
-The robot-agnostic helpers (object/domain randomization, pose schedule) come from
-:class:`~simscale.envs.manipulation_env_cfg.ManipulationEnvCfg`.
+Defines ``YamBimanualEnvCfg``, which carries the simulation/physics defaults, the workstation
+scene, and the per-mode configuration helpers (teleoperation, replay, data generation, policy
+evaluation) used by every task. The robot-dependent parts (articulations, timing, actions,
+proprioception, robot events) are generated from the selected :class:`RobotSpec` by
+:meth:`YamBimanualEnvCfg.configure_robot`. The robot-agnostic helpers (object/domain
+randomization, pose schedule) come from :class:`~simscale.envs.manipulation_env_cfg.ManipulationEnvCfg`.
 """
 
 from dataclasses import MISSING
@@ -99,17 +100,15 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
     adjust observations, terminations, and domain randomization in place.
     """
 
-    decimation = 4  # Control frequency = 120 Hz / 4 = 30 Hz
+    # Physics dt, decimation and render interval are robot-owned: configure_robot sets them.
+    decimation: int = MISSING
     # A partial MimicGen reset must refresh RGB before its first recorded action.
     num_rerenders_on_reset = 2
     episode_length_s = 180.0  # Default 3-minute timeout for time_out termination
 
     sim: sim_utils.SimulationCfg = sim_utils.SimulationCfg(
-        dt=1/120.0,
-        render_interval=4,
         enable_scene_query_support=True,
         device="cpu",
-        use_newton_actuators=False,
         physics=PhysxCfg(
             min_position_iteration_count=16,
             min_velocity_iteration_count=1,
@@ -160,17 +159,25 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             self.scene.replicate_physics = False
 
     def configure_robot(self, spec, *, renderer_cfg=None) -> None:
-        """Make this config the given robot's: articulations, actions, observations, events.
+        """Make this config the given robot's: timing, articulations, actions, observations, events.
 
         Everything robot-dependent is generated from the manipulator table, so no task
         or base config names a joint, body or articulation. Call it once, before contact
-        sensors and mode configuration.
+        sensors and mode configuration (both read the timing set here).
 
         Args:
             spec (RobotSpec): The task-resolved robot spec.
             renderer_cfg: Renderer configuration for the robot's cameras.
         """
         self._robot_spec = spec
+        timing = spec.simulation
+        self.sim.dt = timing.physics_dt
+        self.decimation = timing.decimation
+        self.sim.render_interval = timing.decimation
+        self.sim.use_newton_actuators = timing.use_newton_actuators
+        self.sim.physics.enable_enhanced_determinism = timing.enhanced_determinism
+        if timing.device is not None:
+            self.sim.device = timing.device
 
         self.scene.build_from_spec(spec, renderer_cfg=renderer_cfg)
         for name, term in _proprioception_terms(spec).items():

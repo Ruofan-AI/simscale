@@ -24,6 +24,12 @@ arms:
     quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
     prim_root: RightArm
 
+# Physics and control rates: 120 Hz physics, 30 Hz control.
+simulation:
+  physics_dt: 0.00833333333333
+  decimation: 4
+  use_newton_actuators: false
+
 # Scene articulations, keyed by scene name. Poses are world frame, quaternion wxyz.
 # usd is relative to simscale/robot/yam/arm. controller overrides the shared gains below
 # for one arm; set it to null in a task profile to restore the shared gains.

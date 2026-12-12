@@ -24,6 +24,7 @@ from .manipulator import (
     FingerSpec,
     GripperSpec,
     Manipulator,
+    SimulationSpec,
 )
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
@@ -97,6 +98,14 @@ class RobotSpec:
         sides = [m.side for m in self.manipulators]
         if len(set(sides)) != len(sides):
             raise ValueError(f"{name} manipulators repeat a side: {sides}")
+        sim = data["simulation"]
+        self.simulation = SimulationSpec(
+            physics_dt=float(sim["physics_dt"]),
+            decimation=int(sim["decimation"]),
+            use_newton_actuators=bool(sim.get("use_newton_actuators", False)),
+            enhanced_determinism=bool(sim.get("enhanced_determinism", False)),
+            device=sim.get("device"),
+        )
         self.action_layout = ActionLayout(self.manipulators)
 
     # ---- gripper -------------------------------------------------------
