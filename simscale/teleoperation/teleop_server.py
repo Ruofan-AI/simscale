@@ -184,14 +184,19 @@ class TeleopManagerWrapper:
         return self.task_env.start_recording()
 
     def save_trajectory(self) -> bool:
-        """Save the current trajectory and increment the demo counters.
+        """Save the current trajectory, tagged with the task's success now, and increment the demo counters.
 
-        If a pose schedule is enabled, the environment also advances to the next
-        pose for the following demo.
+        The HDF5 episode's ``success`` attribute records the task's verdict at save time, so
+        failures kept with ``--save-failures`` stay distinguishable. If a pose schedule is
+        enabled, the environment also advances to the next pose for the following demo.
 
         Returns:
             bool: True if a trajectory was saved.
         """
+        verdict = self.task_env.get_task_success()
+        self.task_env.recorder_manager.set_success_to_episodes(
+            list(range(self.task_env.num_envs)), [bool(v) for v in verdict]
+        )
         success = self.task_env.save_trajectory()
         if success:
             self.current_demo_count += 1
