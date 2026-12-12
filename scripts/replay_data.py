@@ -35,6 +35,9 @@ from simscale import ROOT_DIR
 # Parse arguments
 parser = argparse.ArgumentParser(description="Replay teleoperation data using ManagerBasedRLEnv")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Name of the task environment")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the dataset (a configs/robot/<name>.yaml). "
+                         "Default: the dataset's env_args robot, else the task config's robot.")
 parser.add_argument("--dataset_file", type=str, default=os.path.join(ROOT_DIR, "recorded_data", "teleoperation_data.hdf5"), 
                     help="File path to load recorded demos")
 parser.add_argument("--episode_ids", type=int, nargs="+", default=None, 
@@ -51,8 +54,8 @@ parser.add_argument("--output_root", type=str, default=os.path.join(ROOT_DIR, "r
 parser.add_argument("--observation_modalities", type=str, default="rgb,proprioception",
                     help="Comma-separated observation modalities (default: rgb,proprioception for LeRobot format)")
 add_camera_resolution_args(parser)
-parser.add_argument("--fps", type=int, default=30,
-                    help="FPS for dataset (should match simulation decimation rate)")
+parser.add_argument("--fps", type=int, default=None,
+                    help="FPS for dataset (default: the robot's control rate)")
 parser.add_argument("--replay_mode", choices=["state", "action"], default="state",
                     help="state: restore recorded state each step. action: reset once, then step recorded actions through physics.")
 parser.add_argument(
@@ -153,9 +156,16 @@ if args.state_render_only and args.replay_mode != "state":
     parser.error("--state_render_only requires --replay_mode state")
 if args.state_render_only and args.diagnostics_only:
     parser.error("--state_render_only writes LeRobot data and cannot be combined with --diagnostics_only")
+# Rebuild the robot that recorded the dataset, and its session's warm-up.
+import h5py
+
+with h5py.File(args.dataset_file, "r") as stream:
+    recorded_env_args = json.loads(stream["data"].attrs.get("env_args", "{}"))
+if args.robot is None:
+    args.robot = recorded_env_args.get("robot")
 # Use the same resolved device for launcher and task construction.
-from simscale.configs import resolve_device, resolve_assets, parse_asset_args
-args.device = resolve_device(args.task, "replay", args.device)
+from simscale.configs import resolve_device, resolve_assets, parse_asset_args, robot_overrides
+args.device = resolve_device(args.task, "replay", args.device, robot_overrides(args.robot))
 
 # Validate observation modalities before launching the simulator.
 from simscale.configs.schema import validate_observation_modalities
@@ -169,19 +179,24 @@ import contextlib
 
 from isaaclab.utils.datasets import HDF5DatasetFileHandler
 from isaaclab.sensors import Camera
+from simscale.domain_randomization.draw import append_lerobot_row, truncate_lerobot_rows
 from simscale.utils.replay import (
     ReplayTimeline,
     disable_replay_hdf5_recording,
+    episode_dr_draw,
     recorded_observations,
     refresh_replay_observations,
     replay_state_batches,
     restore_action_initial_state,
+    recorded_warm_up_steps,
+    warm_up_physics,
     validate_replay_prefix,
 )
 
 # Import task configuration before selecting observation modalities.
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
+from simscale.configs.loader import deep_merge
 
 
 def reset_scene_to_state_safe(scene, state, env_ids, is_relative=False):
@@ -353,7 +368,7 @@ def main():
     task_env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
         objects_randomization=None,
         init_joint_pos_randomization=0.0,
         mode="replay",  # Replay mode
@@ -376,19 +391,28 @@ def main():
         disable_default_recorder=True,
     )
     if args.diagnostics_only:
-        resolved_robot = task_env.cfg._robot_spec
-        for side in ("left", "right"):
-            gains = resolved_robot.controller_gains(side)
-            print("[DIAG] Resolved controller", side, json.dumps({
-                joint: gains[joint] for joint in (f"joint{i}" for i in range(1, 7))
-            }), flush=True)
-            arm = task_env.scene[f"{side}_arm"]
+        resolved_robot = task_env.robot.spec
+        if resolved_robot.name == "yam":
+            # YAM resolves PD gains per articulation from its config.
+            from simscale.robot.yam.yam import controller_gains
+
+            for m in resolved_robot.manipulators:
+                gains = controller_gains(resolved_robot, m.articulation)
+                print("[DIAG] Resolved controller", m.name, json.dumps({
+                    joint: gains[joint] for joint in m.arm_joints
+                }), flush=True)
+        for name in resolved_robot.articulations:
+            articulation = task_env.scene[name]
             for field in ("joint_stiffness", "joint_damping"):
-                value = getattr(arm.data, field, None)
+                value = getattr(articulation.data, field, None)
                 if value is not None:
-                    print("[DIAG] Active", side, field, value[0].cpu().tolist(), flush=True)
+                    print("[DIAG] Active", name, field, value[0].cpu().tolist(), flush=True)
     # Replay exports LeRobot observations, so disable the Mimic HDF5 recorder.
     disable_replay_hdf5_recording(task_env)
+    # Step the scene before the first episode exactly when the recording session did.
+    warm_up_steps = recorded_warm_up_steps(recorded_env_args)
+    if warm_up_steps:
+        warm_up_physics(task_env, steps=warm_up_steps, seed=args.seed)
 
     # Load dataset
     dataset_file_handler = HDF5DatasetFileHandler()
@@ -435,13 +459,14 @@ def main():
         if args.batch_size <= 1 or not args.state_render_only or args.replay_mode != "state":
             raise ValueError("--resume requires batched state-render-only replay")
         recorder = task_env.lerobot_recorder
-        validate_replay_prefix(Path(args.output_root), dataset_file_handler, episode_names,
+        validate_replay_prefix(task_env.robot.spec, Path(args.output_root), dataset_file_handler, episode_names,
                               episode_ids_to_replay, recorder.episode_count,
                               args.discard_first_n_frames, args.discard_last_n_frames, args.max_steps)
         # Complete pending encodes from durable PNGs before rendering new episodes.
         for episode_index in range(recorder.episode_count):
             recorder._encode_replay_episode_and_cleanup(episode_index)
         episode_ids_to_replay = episode_ids_to_replay[recorder.episode_count:]
+        truncate_lerobot_rows(Path(args.output_root), recorder.episode_count)
         print(f"[INFO] Preserved {recorder.episode_count} episodes; replaying {len(episode_ids_to_replay)} remaining")
     cameras = [sensor for sensor in task_env.scene.sensors.values() if isinstance(sensor, Camera)]
     # LeRobot recommends four PNG writers per camera. Flushes below bound their
@@ -486,7 +511,7 @@ def main():
                 args.diagnostics_dir.mkdir(parents=True, exist_ok=True)
                 trace_stream = (args.diagnostics_dir / f"episode_{episode_id:06d}.jsonl").open("w")
             step_count = 0
-            timeline = ReplayTimeline(episode_data)
+            timeline = ReplayTimeline(episode_data, task_env.robot)
             for pre_action_state, next_action in timeline.steps(args.replay_mode):
                 if not simulation_app.is_running():
                     break
@@ -495,6 +520,11 @@ def main():
                         restore_action_initial_state(task_env.scene, pre_action_state, env_ids)
                     else:
                         reset_scene_to_state_safe(task_env.scene, pre_action_state, env_ids, is_relative=False)
+                    if step_count == 0:
+                        # The episode starts here, as after a reset: restart stateful arm
+                        # controllers at the restored joints. Later state restores keep the
+                        # controller running, as it ran while the episode was recorded.
+                        task_env.robot.restart_actuators(env_ids)
                     refresh_replay_observations(
                         task_env, cameras, env_ids, num_renders=4 if step_count == 0 else 1,
                     )
@@ -521,7 +551,7 @@ def main():
                     # freshly rendered observation paired with its source action directly;
                     # executing the action here would recreate runtime grasp joints and
                     # could reinitialize wrist-camera render products.
-                    frame = recorded_observations(task_env.obs_buf, [episode_data], [0], step_count)
+                    frame = recorded_observations(task_env.robot.spec, task_env.obs_buf, [episode_data], [0], step_count)
                     task_env.lerobot_recorder.record_frame(frame, next_action)
                     obs_dict = task_env.obs_buf
                     terminated = torch.zeros(1, dtype=torch.bool, device=task_env.device)
@@ -533,14 +563,16 @@ def main():
                     actual_state = task_env.scene.get_state(is_relative=False)
                     expected_state = timeline.after_action(step_count) or {}
                     arm_joint_abs_errors = {}
-                    for arm_name in ("left_arm", "right_arm"):
-                        if (arm_name not in actual_state.get("articulation", {})
-                                or arm_name not in expected_state.get("articulation", {})):
+                    for arm in task_env.robot.arms.values():
+                        articulation = arm.manipulator.articulation
+                        if (articulation not in actual_state.get("articulation", {})
+                                or articulation not in expected_state.get("articulation", {})):
                             continue
-                        actual_joint = actual_state["articulation"][arm_name]["joint_position"]
-                        expected_joint = expected_state["articulation"][arm_name]["joint_position"]
-                        arm_joint_abs_errors[arm_name] = (
-                            (actual_joint[0, :6] - expected_joint[0, :6]).abs().cpu().tolist()
+                        actual_joint = actual_state["articulation"][articulation]["joint_position"]
+                        expected_joint = expected_state["articulation"][articulation]["joint_position"]
+                        arm_joint_abs_errors[arm.name] = (
+                            (actual_joint[0, arm.arm_joint_ids] - expected_joint[0, arm.arm_joint_ids])
+                            .abs().cpu().tolist()
                         )
                     trace_stream.write(json.dumps({
                         "frame": step_count,
@@ -582,9 +614,12 @@ def main():
 
             # Export this episode now (videos encoded later at consolidation).
             if not args.diagnostics_only:
-                task_env.lerobot_recorder.save_streamed_replay_episode(
+                saved = task_env.lerobot_recorder.save_streamed_replay_episode(
                     max_pending_video_encodes=args.replay_max_pending_video_encodes,
                 )
+                draw = episode_dr_draw(task_env, episode_data, 0)
+                if saved and draw:
+                    append_lerobot_row(Path(args.output_root), task_env.lerobot_recorder.episode_count - 1, draw)
             replayed_count += 1
             # task_env.reset_task()
     

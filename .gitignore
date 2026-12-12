@@ -21,3 +21,7 @@ build/
 # Public dataset download locations used by the CLI and quickstart.
 /data/
 /simscale_datasets/
+
+# CloudXR streamer logs written to the working directory during Quest teleop.
+NvStreamer-*.etli
+ucode.elf

@@ -52,7 +52,7 @@ class MaterialRandomizationCfg:
         object_names (list[str]): Object names to randomize (e.g. ["obj_0", "obj_1"]);
             empty means no objects are randomized.
         randomize_workstation (bool): Also randomize workstation materials.
-        randomize_robot_arms (bool): Also randomize both robot arm materials.
+        randomize_robot_arms (bool): Also randomize the robot articulations' materials.
         materials_dir (None or str): Folder of material category subfolders to sample from.
         use_bundled_materials (bool): Use materials discovered under ``materials_dir``.
         use_local_materials (bool): Also use explicit local .mdl files (global default).

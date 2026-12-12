@@ -45,12 +45,16 @@ from simscale.datasets.metadata import copy_source_metadata
 from simscale.envs.launcher import add_simulation_args, launch_app
 from simscale.rendering.settings import add_camera_resolution_args
 
-from simscale.configs import resolve_assets, parse_asset_args
+from simscale.configs import resolve_assets, parse_asset_args, robot_overrides
+from simscale.configs.loader import deep_merge
 
 # Parse arguments before launching IsaacLab
 parser = argparse.ArgumentParser(description="Generate demonstrations using MimicGen.")
 parser.add_argument("--task", type=str, required=True,
                     help="Name of the Mimic task (e.g., PutPotOnCooktop-Mimic-v0)")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the source demos (a configs/robot/<name>.yaml). "
+                         "Default: the input file's env_args robot, else the task config's robot.")
 parser.add_argument("--input_file", type=str, required=True,
                     help="Path to annotated HDF5 dataset (source demos)")
 parser.add_argument("--output_root", type=str, required=True,
@@ -98,6 +102,9 @@ parser.add_argument("--enable_domain_randomization", action="store_true",
                          "Material replacement and properties can be toggled independently.")
 parser.add_argument("--hdris_path", type=str, default=None,
                     help="Path to folder containing .hdr files for HDRI lighting randomization")
+parser.add_argument("--enable_physics_randomization", action="store_true",
+                    help="Draw the task's physics_randomization ranges (object mass and friction, "
+                         "finger friction) at every trial's reset and record each draw under dr_draw/physics.")
 parser.add_argument("--materials_path", type=str, default=None,
                     help="Path to local materials folder for texture randomization. "
                          "If not set, auto-detects from assets/materials/.")
@@ -432,9 +439,14 @@ except ValueError as exc:
     parser.error(f"Invalid --input_file '{args.input_file}': {exc}")
 print(f"[INFO] Validated {_annotated_episode_count} annotated source episode(s)")
 
+# Generate with the robot that recorded the source demos.
+if args.robot is None:
+    with h5py.File(args.input_file, "r") as stream:
+        args.robot = json.loads(stream["data"].attrs.get("env_args", "{}")).get("robot")
+
 # Use the same resolved device for launcher and task construction.
 from simscale.configs import resolve_device
-args.device = resolve_device(args.task, "mimicgen", args.device)
+args.device = resolve_device(args.task, "mimicgen", args.device, robot_overrides(args.robot))
 
 # Validate observation modalities before launching the simulator.
 from simscale.configs.schema import validate_observation_modalities
@@ -460,6 +472,7 @@ import simscale.envs.mimic
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
 from isaaclab_mimic.datagen.generation import env_loop, setup_async_generation
+from simscale.utils.mimic_patches import judge_trials_by_final_state
 
 
 def run_mimicgen_generation(env, args, generation_seed: int | None = None):
@@ -468,7 +481,8 @@ def run_mimicgen_generation(env, args, generation_seed: int | None = None):
     Sets the random seed, resets the environment, and drives the async generation
     loop until the requested number of trajectories succeed. The environment's
     task_success termination is disabled so episodes can record motion after
-    completion. MimicGen uses the same success condition to accept trajectories.
+    completion. A trajectory is accepted only if that success condition holds
+    in its final state.
 
     Args:
         env (ManagerBasedRLMimicEnv): The Mimic-compatible environment to generate in.
@@ -501,6 +515,7 @@ def run_mimicgen_generation(env, args, generation_seed: int | None = None):
     torch.manual_seed(seed)
     
     env.reset()
+    judge_trials_by_final_state()
 
     # Setup and run async data generation (one async generator per environment).
     async_components = setup_async_generation(
@@ -677,7 +692,10 @@ def main():
     env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(
+            deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
+            {"physics_randomization": {"enabled": True}} if args.enable_physics_randomization else {},
+        ),
         mode="mimicgen",  # MimicGen data generation mode
         observation_modalities=observation_modalities,
         enable_self_collisions=False,

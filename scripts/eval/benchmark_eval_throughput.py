@@ -1,4 +1,4 @@
-r"""Measure startup time and rollout throughput for a vectorized YAM task.
+r"""Measure startup time and rollout throughput for a vectorized bimanual task.
 
 The benchmark steps the evaluation environment with a deterministic joint
 sweep. The reported environment steps/s times ``env.step()`` and excludes
@@ -30,10 +30,12 @@ from simscale.rendering.settings import add_camera_resolution_args
 # Isolated observation extraction uses a separate, fixed timing window.
 OBS_BENCH_STEPS = 30
 
-parser = argparse.ArgumentParser(description="YAM evaluation-mode throughput benchmark")
+parser = argparse.ArgumentParser(description="Evaluation-mode throughput benchmark")
 parser.add_argument("--num_steps", type=int, default=100, help="Number of timed environment steps")
 parser.add_argument("--warmup_steps", type=int, default=10, help="Untimed steps before measurement")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Task environment to benchmark")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot config name (default: the task config's robot)")
 parser.add_argument(
     "--asset",
     action="append",
@@ -118,10 +120,11 @@ from simscale.configs import (
     parse_asset_args,
     resolve_assets,
     resolve_device,
+    robot_overrides,
 )
 from simscale.configs.schema import validate_observation_modalities
 
-args.device = resolve_device(args.task, "evaluation", args.device)
+args.device = resolve_device(args.task, "evaluation", args.device, robot_overrides(args.robot))
 observation_modalities = [m.strip() for m in args.observation_modalities.split(",")]
 validate_observation_modalities(observation_modalities)
 args.enable_cameras |= bool({"rgb", "depth", "background_mask"}.intersection(observation_modalities))
@@ -137,26 +140,25 @@ import numpy as np
 import torch
 
 from simscale.rendering import get_camera_settings
-from simscale.robot.yam import ROBOT, YamActionLayout
 from simscale.utils.task_creation import create_task_environment
 
 T_IMPORTS = time.perf_counter() - _t
 
 
-def compute_actions(obs_dict, step_idx, num_envs, device, *, robot_spec=ROBOT):
-    """Sweep the arm joints while holding each gripper at its calibrated open position.
+def compute_actions(obs_dict, step_idx, num_envs, device, *, robot_spec):
+    """Sweep the arm joints about home while holding each gripper at its open position.
 
     To benchmark a policy, use the observations from the most recent reset or step
     in ``obs_dict["policy"]``. Return a float tensor on ``device`` with shape
-    ``(num_envs, 14)``. Each row contains six joint targets in radians and one
-    finger target in meters for the left arm, followed by the same for the right.
+    ``(num_envs, layout.dim)``. Each row follows ``robot_spec.action_layout``: per
+    manipulator, its arm joint targets in radians and then one gripper target.
     """
     sweep = 0.3 * float(np.sin(2.0 * np.pi * step_idx / 50.0))
-    action = torch.empty((num_envs, YamActionLayout.DIM), device=device)
-    action[:, YamActionLayout.LEFT_ARM] = sweep
-    action[:, YamActionLayout.RIGHT_ARM] = sweep
-    action[:, YamActionLayout.LEFT_GRIPPER] = robot_spec.finger_open("left")
-    action[:, YamActionLayout.RIGHT_GRIPPER] = robot_spec.finger_open("right")
+    layout = robot_spec.action_layout
+    action = torch.empty((num_envs, layout.dim), device=device)
+    for m in layout.manipulators:
+        action[:, layout.arm_slice(m.name)] = torch.tensor(m.home, device=device) + sweep
+        action[:, layout.gripper_index(m.name)] = m.gripper.open
     return action
 
 
@@ -260,6 +262,7 @@ def main():
         hdris_path=args.hdris_path,
         materials_path=args.materials_path,
         use_unseen_materials=args.use_unseen_materials,
+        config_overrides=robot_overrides(args.robot),
     )
     t_env_creation = time.perf_counter() - _t
 
@@ -371,7 +374,7 @@ def _print_report(
 
     line = "=" * 60
     print(f"\n{line}")
-    print(" YAM Eval Throughput Benchmark")
+    print(" Eval Throughput Benchmark")
     print(line)
     print(f" Task            : {args.task}")
     print(f" Device          : {device}        Num envs: {num_envs}")

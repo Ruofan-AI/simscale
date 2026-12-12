@@ -3,7 +3,9 @@
 The policy uses simulator object and arm state to plan actions. It demonstrates
 the same model input and reset methods available to a learned policy.
 Each compact trajectory is derived from a published annotated human source
-demo and retargeted to the live pot and cooktop poses on every reset.
+demo and retargeted to the live pot and cooktop poses on every reset. The bundled
+demos are YAM recordings (YAM actions and end-effector poses), so the programs run
+only on YAM. The OpenArm program is ``scripts/openarm/scripted_pot_episode.py:create_policy``.
 """
 
 from __future__ import annotations
@@ -38,13 +40,15 @@ def _interpolate_pose(first: torch.Tensor, second: torch.Tensor, alpha: torch.Te
     return pose_math.make_pose(xyz, pose_math.matrix_from_quat(quat))
 
 
-def _arm_targets(env, name: str, goals: torch.Tensor, max_joint_step: float) -> torch.Tensor:
-    """Solve all environment slots in one Jacobian/SVD batch."""
-    arm = env.scene[name]
-    body_id = arm.body_names.index("link_6")
-    jac_id = body_id - 1 if arm.is_fixed_base else body_id
-    base = arm.data.root_pose_w.torch
-    wrist = arm.data.body_pose_w.torch[:, body_id]
+def _arm_targets(arm, goals: torch.Tensor, max_joint_step: float) -> torch.Tensor:
+    """Solve all environment slots in one Jacobian/SVD batch for one runtime arm."""
+    asset = arm.asset
+    body_id = arm.eef_body_id
+    # A fixed base drops the root body row; a floating base prepends six root columns.
+    jac_id = body_id - 1 if asset.is_fixed_base else body_id
+    columns = [i if asset.is_fixed_base else i + 6 for i in arm.arm_joint_ids]
+    base = asset.data.root_pose_w.torch
+    wrist = asset.data.body_pose_w.torch[:, body_id]
     current_pos, current_quat = subtract_frame_transforms(
         base[:, :3], base[:, 3:7], wrist[:, :3], wrist[:, 3:7])
     goal_pos, goal_quat = subtract_frame_transforms(
@@ -52,13 +56,13 @@ def _arm_targets(env, name: str, goals: torch.Tensor, max_joint_step: float) -> 
         pose_math.quat_from_matrix(goals[:, :3, :3]))
     position_error, rotation_error = pose_math.compute_pose_error(
         current_pos, current_quat, goal_pos, goal_quat, rot_error_type="axis_angle")
-    jacobian = wp.to_torch(arm.root_view.get_jacobians())[:, jac_id, :, :6]
+    jacobian = wp.to_torch(asset.root_view.get_jacobians())[:, jac_id][..., columns]
     correction = (jparse_pseudo_inverse_batch(jacobian)
                   @ torch.cat((position_error, rotation_error), dim=-1).double().unsqueeze(-1))
-    correction = correction.squeeze(-1).to(arm.data.joint_pos.torch.dtype)
-    joints = arm.data.joint_pos.torch[:, :6]
+    joints = arm.arm_joint_pos()
+    correction = correction.squeeze(-1).to(joints.dtype)
     correction = correction.clamp(-max_joint_step, max_joint_step)
-    limits = arm.data.joint_pos_limits.torch[:, :6]
+    limits = asset.data.joint_pos_limits.torch[:, arm.arm_joint_ids]
     return (joints + correction).clamp(limits[..., 0], limits[..., 1])
 
 
@@ -75,8 +79,9 @@ class PotProgram:
         resource = files("simscale.evaluation.programs").joinpath(f"data/pot_{index:06d}.npz")
         with np.load(resource) as data:
             self.actions = torch.as_tensor(data["actions"].copy(), device=self.device)
-            self.left = torch.as_tensor(data["left_pose"].copy(), device=self.device)
-            self.right = torch.as_tensor(data["right_pose"].copy(), device=self.device)
+            # Recorded end-effector world poses per manipulator, keyed "<side>_pose".
+            self.poses = {m.name: torch.as_tensor(data[f"{m.side}_pose"].copy(), device=self.device)
+                          for m in env.robot.layout.manipulators}
             self.source_pot = torch.as_tensor(data["pot_pose"].copy(), device=self.device)
             self.source_cooktop = torch.as_tensor(data["cooktop_pose"].copy(), device=self.device)
             self.blend_start = torch.as_tensor(data["pot_ready"].copy(), device=self.device)
@@ -89,9 +94,10 @@ class PotProgram:
         identity = torch.eye(4, dtype=self.actions.dtype, device=self.device)
         self.pot_offset = identity.repeat(self.count, 1, 1)
         self.cooktop_offset = identity.repeat(self.count, 1, 1)
-        self.previous_command = torch.zeros((self.count, 12), device=self.device)
-        self.previous_actual = torch.zeros((self.count, 12), device=self.device)
-        self.previous_command_delta = torch.zeros((self.count, 12), device=self.device)
+        arm_dof = sum(m.dof for m in env.robot.layout.manipulators)
+        self.previous_command = torch.zeros((self.count, arm_dof), device=self.device)
+        self.previous_actual = torch.zeros((self.count, arm_dof), device=self.device)
+        self.previous_command_delta = torch.zeros((self.count, arm_dof), device=self.device)
         self.episode_max_command_delta = torch.zeros(self.count, device=self.device)
         self.episode_max_actual_delta = torch.zeros(self.count, device=self.device)
         self.episode_max_command_accel = torch.zeros(self.count, device=self.device)
@@ -112,12 +118,13 @@ class PotProgram:
                 for axis, size in enumerate(shape)
             ):
                 raise ValueError(f"Expected {key} with shape {shape}, got {tuple(value.shape)}")
-        if inputs.state.shape != (self.count, 14):
-            raise ValueError(f"Expected YAM state [{self.count}, 14], got {tuple(inputs.state.shape)}")
+        dim = self.env.robot.layout.dim
+        if inputs.state.shape != (self.count, dim):
+            raise ValueError(f"Expected state [{self.count}, {dim}], got {tuple(inputs.state.shape)}")
         if inputs.image_history is None or inputs.state_history is None:
             raise ValueError("The policy wrapper must provide image and state history")
-        if inputs.state_history.shape[0] != self.count or inputs.state_history.shape[-1] != 14:
-            raise ValueError(f"Invalid YAM state history {tuple(inputs.state_history.shape)}")
+        if inputs.state_history.shape[0] != self.count or inputs.state_history.shape[-1] != dim:
+            raise ValueError(f"Invalid state history {tuple(inputs.state_history.shape)}")
         if inputs.task_description != "put the pot on the cooktop":
             raise ValueError("The example pot program expects the README task description")
         self._checked_observations = True
@@ -158,20 +165,22 @@ class PotProgram:
         # Smoothstep avoids a velocity jump when the reference changes from
         # pot-relative pickup to cooktop-relative placement.
         alpha = alpha * alpha * (3 - 2 * alpha)
-        goals = []
-        for poses in (self.left, self.right):
+        robot = self.env.robot
+        targets = {}
+        for name, poses in self.poses.items():
             source = poses[self.variants, indices]
             pot_goal = self.pot_offset @ source
             cooktop_goal = self.cooktop_offset @ source
-            goals.append(_interpolate_pose(pot_goal, cooktop_goal, alpha))
-        left = _arm_targets(self.env, "left_arm", goals[0], self.max_joint_step)
-        right = _arm_targets(self.env, "right_arm", goals[1], self.max_joint_step)
+            goal = _interpolate_pose(pot_goal, cooktop_goal, alpha)
+            targets[name] = _arm_targets(robot.arm(name), goal, self.max_joint_step)
         source_action = self.actions[self.variants, indices]
-        output = torch.cat((left, source_action[:, 6:7],
-                            right, source_action[:, 13:14]), dim=-1)
-        command = torch.cat((left, right), dim=-1)
-        actual = torch.cat((self.env.scene["left_arm"].data.joint_pos.torch[:, :6],
-                            self.env.scene["right_arm"].data.joint_pos.torch[:, :6]), dim=-1)
+        output = robot.layout.join(
+            {name: (target, source_action[:, robot.layout.gripper_index(name)])
+             for name, target in targets.items()},
+            like=next(iter(targets.values())),
+        )
+        command = torch.cat(tuple(targets.values()), dim=-1)
+        actual = torch.cat(tuple(robot.arm(name).arm_joint_pos() for name in targets), dim=-1)
         command_delta = command - self.previous_command
         active = self.steps > 0
         acceleration = command_delta - self.previous_command_delta
@@ -222,7 +231,10 @@ def create_policy(*, env, assets: dict[str, str], config: dict) -> YamActionChun
     index = int(pot_match.group(1))
     if index not in (0, 3, 4):
         raise ValueError(f"No example program for pot pair {index:06d}")
+    if env.robot.spec.name != "yam":
+        raise ValueError(f"The example pot programs replay YAM demos; robot {env.robot.spec.name!r} cannot run them. "
+                         "For OpenArm use --policy scripts.openarm.scripted_pot_episode:create_policy")
     if int(config.get("n_action_steps", 1)) != 1 or int(config.get("warmup_steps", 0)) != 0:
         raise ValueError("The simulator-state pot program needs one action per step and no warmup")
     model = PotProgram(env, index, config)
-    return YamActionChunkPolicy(model, num_envs=env.num_envs, device=env.device)
+    return YamActionChunkPolicy(model, layout=env.robot.layout, num_envs=env.num_envs, device=env.device)

@@ -5,9 +5,10 @@ such as ``success`` and ``mimic_signals`` allow task-defined keys. Validation
 returns the resolved dictionary unchanged.
 """
 
+import math
 from typing import Any, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class _Strict(BaseModel):
@@ -25,10 +26,10 @@ class PhysxCfg(_Strict):
 
 
 class SimCfg(_Strict):
-    """Simulation and control rates, device, environment count and episode limit."""
-    dt: float
-    decimation: int
-    render_interval: int
+    """Scene query, solver, device, environment count and episode limit.
+
+    Physics and control rates are robot facts (``simulation:`` in configs/robot/<name>.yaml).
+    """
     enable_scene_query_support: bool
     physx: PhysxCfg
     episode_length_s: float
@@ -54,9 +55,23 @@ class RecordingCfg(_Strict):
     discard_last_n_frames: int
 
 
+class TableCfg(_Strict):
+    """Table top-surface position and corners in the world frame (meters)."""
+    position: tuple[float, float, float]
+    bottom_left: tuple[float, float, float]
+    top_right: tuple[float, float, float]
+
+
 class WorkstationCfg(_Strict):
-    """Workstation asset used by the task scene."""
+    """Workstation asset used by the task scene, and its table geometry."""
     asset: str = Field(min_length=1)
+    table: TableCfg
+
+
+class RobotSelectionCfg(BaseModel):
+    """``robot.name`` selects configs/robot/<name>.yaml; every other key overrides that file."""
+    model_config = ConfigDict(extra="allow")
+    name: str = Field(min_length=1)
 
 
 # ---- Domain randomization -------------------------------------------
@@ -124,6 +139,48 @@ class DomainRandomizationCfg(_Strict):
     lighting: LightingCfg
 
 
+# ---- Physics randomization ------------------------------------------
+
+def _ordered_range(value: tuple[float, float], *, positive: bool) -> tuple[float, float]:
+    lo, hi = value
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi or lo < 0 or (positive and lo == 0):
+        raise ValueError(f"expected an ordered {'positive' if positive else 'non-negative'} range, got {list(value)}")
+    return value
+
+
+class ObjectPhysicsRandomizationCfg(_Strict):
+    """Per-reset draws for one rigid task object: a mass scale and a friction coefficient."""
+    mass_scale: Optional[tuple[float, float]] = None  # times the object's configured mass
+    friction: Optional[tuple[float, float]] = None    # static = dynamic, on every collision shape
+
+    @field_validator("mass_scale")
+    @classmethod
+    def _mass_scale(cls, value):
+        return value if value is None else _ordered_range(value, positive=True)
+
+    @field_validator("friction")
+    @classmethod
+    def _friction(cls, value):
+        return value if value is None else _ordered_range(value, positive=False)
+
+
+class FingerPhysicsRandomizationCfg(_Strict):
+    """Per-reset finger-pad friction, drawn once per arm (static = dynamic)."""
+    friction: tuple[float, float]
+
+    @field_validator("friction")
+    @classmethod
+    def _friction(cls, value):
+        return _ordered_range(value, positive=False)
+
+
+class PhysicsRandomizationCfg(_Strict):
+    """Physics properties drawn at every reset and held for the episode."""
+    enabled: bool = False
+    objects: dict[str, ObjectPhysicsRandomizationCfg] = Field(default_factory=dict)
+    fingers: Optional[FingerPhysicsRandomizationCfg] = None
+
+
 # ---- Objects --------------------------------------------------------
 
 class ObjectRandomizationCfg(_Strict):
@@ -141,6 +198,7 @@ class ObjectCfg(_Strict):
     mass: Optional[float] = None          # omitted for articulated objects
     asset: Optional[str] = None           # default instance dir; CLI --asset overrides
     enable_ccd: bool = False              # body-level sweep CCD; scene switch is derived automatically
+    position_offset: Optional[tuple[float, float, float]] = None  # added to the scene's nominal position (m)
     randomization: Optional[ObjectRandomizationCfg] = None
 
 
@@ -166,6 +224,8 @@ class ResolvedConfig(_Strict):
     # Present after a mode layer is applied (modes:[mode] in the YAML).
     enable_domain_randomization: Optional[bool] = None
     pose_schedule: Optional[dict[str, list[dict[str, Any]]]] = None
+    # Opt-in per task or mode; absent means no physics randomization.
+    physics_randomization: Optional[PhysicsRandomizationCfg] = None
 
     # Task-defined sections. The numeric blocks hold task-specific keys read by
     # name in the task code, so their key names are not fixed here.
@@ -186,11 +246,10 @@ class ResolvedConfig(_Strict):
     # Grasp-assist config: a named map of assist specs (mechanism/arm/target/friction/fixed_joint).
     # Nested and mechanism-dependent, so kept loosely typed and read by build_grasp_assists().
     grasp_assist: Optional[dict[str, Any]] = None
-    # Per-task robot overrides: a nested sub-document deep-merged over configs/robot/yam.yaml
-    # to form this task's RobotSpec (see get_robot(overrides=...)). Free-form by design so a
-    # task may override ANY robot property (e.g. {physics: {disable_gravity: false}},
-    # {controller: {joint1: {stiffness: 60.0}}}) with no per-field allowlist here.
-    robot: Optional[dict[str, Any]] = None
+    # Robot selection and overrides. ``name`` picks configs/robot/<name>.yaml (default yam,
+    # from defaults.yaml); the other keys are a free-form document deep-merged over that
+    # file (see robot_from_config), so a task may override any robot property.
+    robot: RobotSelectionCfg
 
 
 def validate_resolved(config: dict, env_name: Optional[str] = None,
@@ -216,6 +275,13 @@ def validate_resolved(config: dict, env_name: Optional[str] = None,
         raise ValueError(
             f"Invalid config for env_name={env_name!r}, mode={mode!r}:\n{e}"
         ) from None
+
+    unknown = set((config.get("physics_randomization") or {}).get("objects") or {}) - set(config.get("objects") or {})
+    if unknown:
+        raise ValueError(
+            f"physics_randomization.objects names {sorted(unknown)}, which are not task objects "
+            f"(env_name={env_name!r}, mode={mode!r})."
+        )
 
     for name, spec in (config.get("objects") or {}).items():
         rand = (spec or {}).get("randomization") or {}

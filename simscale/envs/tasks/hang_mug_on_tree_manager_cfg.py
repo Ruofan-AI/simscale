@@ -6,7 +6,7 @@ from isaaclab.utils import configclass
 # configs/tasks/hang_mug_on_tree.yaml via the layered loader. ``pose_range_for``
 # yields the canonical XY/yaw ranges (overwritten at runtime with the effective
 # values by configure_objects_randomization).
-from simscale.configs import get_task_config
+from simscale.configs import get_task_config, table_position
 from simscale.envs.task_terms import (
     SparseSuccessRewardsCfg,
     TaskTerminationsCfg,
@@ -16,12 +16,12 @@ from simscale.envs.task_terms import (
 from simscale.envs.task_terms import check_task_success as check_task_success
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.objects.rigid import rigid_task_object
-from simscale.robot.yam import ROBOT
 
 from .yam_bimanual_env_cfg import BaseEventsCfg, YamBimanualEnvCfg
 
 TASK_NAME = "HangMugOnTree-v0"
 _CFG = get_task_config(TASK_NAME)
+_TABLE = table_position()
 
 # Grasp-assist config: a NAMED MAP {name: assist_block}, one entry per assisted arm.
 # Built at runtime by HangMugOnTreeManager via build_grasp_assists(); see
@@ -46,7 +46,7 @@ class HangMugOnTreeSceneCfg(YamBimanualSceneCfg):
     reliable at runtime by the grasp-assist
     mechanism (see the ``grasp_assist:`` config), engaged when the left arm grasps the
     mug and released at handover. Outside that assist window, both grippers use the shared
-    robot-level baseline friction from ``configs/robot/yam.yaml``.
+    robot-level baseline friction from the robot config (``finger_friction``).
     """
 
     # Arms + cameras are built by the shared YamBimanualSceneCfg.__post_init__ (and
@@ -55,14 +55,14 @@ class HangMugOnTreeSceneCfg(YamBimanualSceneCfg):
     # Mug to be hung on the tree; USD path set by configure_assets_usd_paths at runtime.
     mug = rigid_task_object(
         "mug", mass=0.2,
-        pos=(ROBOT.table_position[0] + 0.075, ROBOT.table_position[1] + 0.15, ROBOT.table_position[2] + 1.0),
+        pos=(_TABLE[0] + 0.075, _TABLE[1] + 0.15, _TABLE[2] + 1.0),
         rot=(0.0, 0.0, 0.9238795325112867, 0.3826834323650898),
     )
 
     # Mug tree target; heavy (5 kg) so it stays stable when the mug is hung.
     mug_tree = rigid_task_object(
         "mug_tree", mass=5.0,
-        pos=(ROBOT.table_position[0] + 0.105, ROBOT.table_position[1] - 0.3, ROBOT.table_position[2] + 1.0),
+        pos=(_TABLE[0] + 0.105, _TABLE[1] - 0.3, _TABLE[2] + 1.0),
         rot=(0.0, 0.0, 0.1521233861899167, 0.9883615104677607),
     )
 
@@ -87,9 +87,9 @@ HangMugOnTreeRewardsCfg = SparseSuccessRewardsCfg
 class HangMugOnTreeTerminationsCfg(TaskTerminationsCfg):
     """Termination terms for HangMugOnTree task."""
 
-    mug_below_table = below_table("mug", ROBOT.table_position[2])
+    mug_below_table = below_table("mug", _TABLE[2])
 
-    mug_tree_below_table = below_table("mug_tree", ROBOT.table_position[2])
+    mug_tree_below_table = below_table("mug_tree", _TABLE[2])
 
 
 @configclass

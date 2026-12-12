@@ -62,21 +62,21 @@ def fixture(args):
     if args.task in (None, "yam"):
         from simscale.sysid.task_settings import resolve_robot_settings
 
-        sim, arm, spec, metadata = resolve_robot_settings(args.arm_side, args.device, args.physics_hz)
+        sim, arm, spec, manipulator, metadata = resolve_robot_settings(args.arm_side, args.device, args.physics_hz)
     else:
         from simscale.configs.profile import load_task_profile
         from simscale.sysid.task_settings import resolve_task_settings
 
         profile = load_task_profile(Path(args.task_profile)) if args.task_profile else {}
         overrides = profile.get("config_overrides")
-        sim, arm, spec, metadata = resolve_task_settings(
+        sim, arm, spec, manipulator, metadata = resolve_task_settings(
             args.task, args.arm_side, args.device, args.task_mode, overrides)
         if profile:
             metadata["profile"] = profile
         if args.physics_hz is not None and not np.isclose(args.physics_hz, 1 / sim.dt):
             raise ValueError("--physics_hz disagrees with the resolved task configuration")
     metadata["gravity_disabled"] = spec.disable_gravity
-    return sim, arm, metadata
+    return sim, arm, manipulator, metadata
 
 
 def check_rollout(rollout, args):
@@ -100,7 +100,7 @@ def check_rollout(rollout, args):
     return result
 
 
-def fit_recording(path, args, rollout, task_metadata, output):
+def fit_recording(path, args, rollout, manipulator, task_metadata, output):
     """Optimize one recording and save gains, baselines, provenance, and overlays."""
     with np.load(path, allow_pickle=False) as archive:
         data = dict(archive)
@@ -161,7 +161,7 @@ def fit_recording(path, args, rollout, task_metadata, output):
     for joint, ax in enumerate(axes.flat):
         ax.plot(recording["t"], np.degrees(recording["q"][:, joint]), label="Real")
         ax.plot(recording["t"], np.degrees(qs[2, :, joint]), "--", label="Fitted simulation")
-        ax.set(title=f"joint{joint + 1}", xlabel="Time (s)", ylabel="Position (deg)")
+        ax.set(title=manipulator.arm_joints[joint], xlabel="Time (s)", ylabel="Position (deg)")
         ax.grid(alpha=0.3)
     axes.flat[0].legend()
     fig.tight_layout()
@@ -174,9 +174,10 @@ def fit_recording(path, args, rollout, task_metadata, output):
               f"{metrics['fitted']['position_rmse_deg'][joint]:17.4f}")
     print(f"Review: {output / f'{tag}_overlay.png'}\nReport: {output / f'{tag}_report.json'}")
     if args.task and args.arm_side:
-        controller = {f"joint{joint + 1}": dict(stiffness=float(fitted[joint]), damping=float(fitted[joint + 6]))
-                      for joint in range(6)}
-        profile = dict(config_overrides=dict(robot=dict(arms={args.arm_side: dict(controller=controller)})))
+        controller = {name: dict(stiffness=float(fitted[joint]), damping=float(fitted[joint + 6]))
+                      for joint, name in enumerate(manipulator.arm_joints)}
+        profile = dict(config_overrides=dict(robot=dict(
+            articulations={manipulator.articulation: dict(controller=controller)})))
         profile_path = output / f"{tag}_task_profile.json"
         profile_path.write_text(json.dumps(profile, indent=2) + "\n")
         print(f"Simulation controller profile: {profile_path}")
@@ -197,8 +198,8 @@ def main():
     try:
         from simscale.sysid.isaaclab import ArmRollout
 
-        sim, arm, task_metadata = fixture(args)
-        rollout = ArmRollout(sim, arm)
+        sim, arm, manipulator, task_metadata = fixture(args)
+        rollout = ArmRollout(sim, arm, manipulator.arm_joints)
         (output / "task_settings.json").write_text(json.dumps(task_metadata, indent=2) + "\n")
         if args.test:
             result = check_rollout(rollout, args)
@@ -206,7 +207,7 @@ def main():
             print(f"ROLLOUT_CHECK_PASSED: {result}", flush=True)
         else:
             for path in args.real_npzs:
-                fit_recording(path, args, rollout, task_metadata, output)
+                fit_recording(path, args, rollout, manipulator, task_metadata, output)
     finally:
         app.close()
 

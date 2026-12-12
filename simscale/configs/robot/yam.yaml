@@ -1,33 +1,75 @@
-# Shared YAM geometry, calibration, and controller settings.
-# Tasks may override these values under their robot block.
+# YAM: two single-arm articulations, one manipulator each.
+# Tasks may override any of these values under their robot block.
 
-# Prismatic finger joint positions in meters. Zero closes each jaw.
-gripper:
-  # Baseline finger friction on both arms; grasp assist restores this value.
-  # Static and dynamic coefficients are equal, with average combine mode.
-  finger_friction: 2.0
-  # Tasks can select another gripper through robot.gripper.model.
-  model: yam                         # shipped linear gripper
-  models:
-    yam:
-      usd_file: yam.usd
-  left_finger_open_pos: -0.0475
-  left_finger_closed_pos: 0.0
-  right_finger_open_pos: -0.0475
-  right_finger_closed_pos: 0.0
-  # Arm-relative link used to anchor a fixed_joint grasp assist.
-  attach_link: arm/link_6
+# Physics and control rates: 120 Hz physics, 30 Hz control.
+simulation:
+  physics_dt: 0.00833333333333
+  decimation: 4
+  use_newton_actuators: false
 
-# Arm base poses in the world frame (from workstation geometry).
-arms:
-  left:
+# Scene articulations, keyed by scene name. Poses are world frame, quaternion wxyz.
+# usd is relative to simscale/robot/yam/arm. controller overrides the shared gains below
+# for one arm; set it to null in a task profile to restore the shared gains.
+articulations:
+  left_arm:
+    usd: yam.usd
+    prim_root: LeftArm
     position: [0.2525, 0.305, 0.76]      # Y = 0.575 - 0.27
-    quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
-    prim_root: LeftArm                   # scene prim under {ENV}/ (see yam_station arm prim_path)
-  right:
-    position: [0.2525, -0.305, 0.76]     # Y = 0.305 - 0.61
-    quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
+    quaternion: [1.0, 0.0, 0.0, 0.0]
+  right_arm:
+    usd: yam.usd
     prim_root: RightArm
+    position: [0.2525, -0.305, 0.76]     # Y = 0.305 - 0.61
+    quaternion: [1.0, 0.0, 0.0, 0.0]
+
+# Finger pad geometry in each finger link's frame (meters). Paths are relative to the
+# articulation prim root. Keypoints list the tip and two base corners.
+yam_fingers: &yam_fingers
+  lf:
+    path: arm/left_finger
+    keypoints:
+      - [-0.0908, 0.025, -0.045]   # outer collision-mesh tip (visual tip: -0.09016)
+      - [-0.0168, 0.058, -0.048]   # base 1
+      - [-0.0168, -0.008, -0.048]  # base 2
+  rf:
+    path: arm/right_finger
+    keypoints:
+      - [-0.025, -0.0907, -0.045]  # outer collision-mesh tip (visual tip: -0.09016)
+      - [-0.058, -0.0167, -0.048]  # base 1
+      - [0.008, -0.0167, -0.048]   # base 2
+
+# Prismatic finger joints in meters. Zero closes each jaw. The command drives
+# left_finger and right_finger mirrors it.
+yam_gripper: &yam_gripper
+  command_joint: left_finger
+  mirror_joints: [right_finger]
+  open: -0.0475
+  closed: 0.0
+
+# Manipulators in action order. Each one names its joints and bodies inside one articulation.
+manipulators:
+  left_arm:
+    side: left
+    articulation: left_arm
+    arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    gripper: *yam_gripper
+    eef_body: link_6
+    attach_body: link_6                 # a fixed_joint grasp assist welds objects here
+    fingers: *yam_fingers
+    home: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  right_arm:
+    side: right
+    articulation: right_arm
+    arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    gripper: *yam_gripper
+    eef_body: link_6
+    attach_body: link_6
+    fingers: *yam_fingers
+    home: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# Baseline static and dynamic finger friction on both arms (average combine mode);
+# grasp assist restores this value.
+finger_friction: 2.0
 
 # Grasp detection checks force on each finger and, optionally, where contact
 # lies along its pad (0 = tip, 1 = base). Tasks select the target objects.
@@ -61,31 +103,8 @@ cameras:
     intrinsics: {fx: 390.108795, fy: 389.668854, cx: 324.478882, cy: 242.117706}
     lerobot_key: right_rgb
 
-# Table top-surface position + corner extents (world frame).
-table:
-  position: [0.6505, 0.0, 0.7517]
-  bottom_left: [0.2995, 0.55, 0.7517]    # left arm + (4.7cm front, 24.5cm left)
-  top_right: [1.0015, -0.55, 0.7517]     # left arm + (74.9cm front, 85.5cm right)
-
-# Finger pad geometry in each finger link's frame (meters). lf/rf name the left
-# and right finger. Keypoints list the tip and two base corners.
-fingers:
-  lf:
-    path: "arm/left_finger"
-    keypoints:
-      - [-0.0908, 0.025, -0.045]   # outer collision-mesh tip (visual tip: -0.09016)
-      - [-0.0168, 0.058, -0.048]     # base 1
-      - [-0.0168, -0.008, -0.048]    # base 2
-  rf:
-    path: "arm/right_finger"
-    keypoints:
-      - [-0.025, -0.0907, -0.045]  # outer collision-mesh tip (visual tip: -0.09016)
-      - [-0.058, -0.0167, -0.048]    # base 1
-      - [0.008, -0.0167, -0.048]     # base 2
-
-# Shared PD gains. Task robot.controller and robot.arms.<side>.controller
-# can override individual joints or parameters. stiffness = kp (N m/rad);
-# damping = kd (N m s/rad) for arm joints.
+# Shared PD gains, keyed by joint (yam_gripper covers both finger joints).
+# stiffness = kp (N m/rad); damping = kd (N m s/rad) for arm joints.
 controller:
   joint1:       {stiffness: 50.0,    damping: 3.0}
   joint2:       {stiffness: 50.0,    damping: 3.0}
@@ -95,7 +114,7 @@ controller:
   joint6:       {stiffness: 15.0,    damping: 1.0}
   yam_gripper:  {stiffness: 2000.0,  damping: 100.0}
 
-# Uniform per-episode gain multipliers for the six arm joints. Disabled by default.
+# Uniform per-episode gain multipliers for the arm joints. Disabled by default.
 # Tasks can override the ranges globally or under modes.<mode>.robot.
 controller_randomization:
   enabled: false

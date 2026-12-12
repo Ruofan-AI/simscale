@@ -21,9 +21,11 @@ from isaaclab.managers import RecorderManager, RecorderTerm, RecorderTermCfg, Da
 from isaaclab.envs import ManagerBasedEnv
 from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg
 
-from simscale.robot.spec import get_robot
 from simscale.utils.video_tools import find_working_video_tools, working_video_tools_on_path
 from simscale.utils.frame_buffer import DiskFrameBuffer
+from simscale.utils.replay import proprioception_terms
+from simscale.utils.physics_events import read_physics_draw
+from simscale.domain_randomization.draw import HDF5_KEY as DR_DRAW_KEY
 
 
 class StreamWriteMode(enum.Enum):
@@ -338,6 +340,17 @@ class StreamingRecorderManager(RecorderManager):
         if self._dataset_file_handler is not None:
             self._dataset_file_handler.chunks_length = self._flush_steps
             self._dataset_file_handler.compression = self._compression
+            # Replay and annotation rebuild the recorded robot from env_args["robot"], and
+            # one action row spans env_args["step_dt"] seconds.
+            current = {"robot": env.cfg._robot_spec.name, "step_dt": float(env.step_dt),
+                       "physics_dt": float(env.physics_dt)}
+            stored = self._dataset_file_handler._hdf5_data_group.attrs.get("env_args")
+            recorded = json.loads(stored) if stored is not None else {}
+            for key in ("robot", "step_dt"):
+                if recorded.get(key) not in (None, current[key]):
+                    raise ValueError(f"Cannot resume HDF5 recorded with {key} {recorded[key]!r} "
+                                     f"using {key} {current[key]!r}")
+            self._dataset_file_handler.add_env_args(current)
 
     @property
     def flush_steps(self) -> int:
@@ -612,9 +625,10 @@ class LeRobotRecorderManager:
         self,
         repo_id: str,
         root: str,
-        fps: int = 30,
+        robot_spec,
+        robot_type: str,
+        fps: int,
         features: dict = None,
-        robot_type: str = "YAM",
         task_name: str = "PutPotOnCooktop-v0",
         use_videos: bool = True,
         image_writer_processes: int = 0,
@@ -626,7 +640,6 @@ class LeRobotRecorderManager:
         image_downsample_factor: int = 1,
         base_width: int = 320,
         base_height: int = 240,
-        robot_spec=None,
         resume: bool = False,
     ):
         """Initialize LeRobot recorder manager.
@@ -634,9 +647,10 @@ class LeRobotRecorderManager:
         Args:
             repo_id: Repository ID for the dataset (e.g., "user/dataset_name").
             root: Root directory to save the dataset.
-            fps: Frames per second.
-            features: Feature definitions. None uses the default bimanual YAM features.
+            robot_spec: Task-resolved robot spec; owns the action layout and the camera list.
             robot_type: Robot type string embedded in dataset metadata.
+            fps: Frames per second.
+            features: Feature definitions. None derives them from the robot's action layout.
             task_name: Task name for episode metadata.
             use_videos: Encode frames as video (True) or save raw images (False).
             image_writer_processes: Processes for async image writing.
@@ -648,14 +662,13 @@ class LeRobotRecorderManager:
             image_downsample_factor: Spatial downsampling factor applied at record time.
             base_width: Camera sensor render width; recorded width = base_width // factor.
             base_height: Camera sensor render height.
-            robot_spec: Task-resolved robot spec that owns the active camera list.
             resume: Append to an existing, structurally complete LeRobot dataset.
         """
         from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 
         self._base_width = base_width
         self._base_height = base_height
-        self._robot_spec = robot_spec or get_robot("yam")
+        self._robot_spec = robot_spec
         self.repo_id = repo_id
         self.root = Path(root)
         self.fps = fps
@@ -900,7 +913,7 @@ class LeRobotRecorderManager:
             )
 
     def _get_default_bimanual_features(self, image_downsample_factor: int = 1) -> dict:
-        """Return default feature definitions for the bimanual YAM robot.
+        """Return default feature definitions from the robot's action layout and cameras.
 
         The recorded image resolution is the camera sensor resolution
         (``self._base_width`` x ``self._base_height``) divided by
@@ -914,7 +927,7 @@ class LeRobotRecorderManager:
         width = base_width // image_downsample_factor
         height = base_height // image_downsample_factor
 
-        def make_image_feature(fps: float = 30.0):
+        def make_image_feature(fps: float):
             """Build video feature descriptor for a single RGB camera."""
             return {
                 "dtype": "video",
@@ -932,31 +945,11 @@ class LeRobotRecorderManager:
                 },
             }
 
+        layout = self._robot_spec.action_layout
+        joint_feature = {"dtype": "float32", "shape": (layout.dim,), "names": layout.column_names()}
         return {
-            "action": {
-                "dtype": "float32",
-                "shape": (14,),
-                "names": [
-                    "left_joint1.pos", "left_joint2.pos", "left_joint3.pos",
-                    "left_joint4.pos", "left_joint5.pos", "left_joint6.pos",
-                    "left_finger.pos",
-                    "right_joint1.pos", "right_joint2.pos", "right_joint3.pos",
-                    "right_joint4.pos", "right_joint5.pos", "right_joint6.pos",
-                    "right_finger.pos",
-                ]
-            },
-            "observation.state": {
-                "dtype": "float32",
-                "shape": (14,),
-                "names": [
-                    "left_joint1.pos", "left_joint2.pos", "left_joint3.pos",
-                    "left_joint4.pos", "left_joint5.pos", "left_joint6.pos",
-                    "left_finger.pos",
-                    "right_joint1.pos", "right_joint2.pos", "right_joint3.pos",
-                    "right_joint4.pos", "right_joint5.pos", "right_joint6.pos",
-                    "right_finger.pos",
-                ]
-            },
+            "action": dict(joint_feature),
+            "observation.state": dict(joint_feature),
             # One RGB video feature per configured camera (key from the robot config).
             **{f"observation.images.{self._robot_spec.camera_lerobot_key(name)}": make_image_feature(self.fps)
                for name in self._robot_spec.camera_names},
@@ -1043,10 +1036,10 @@ class LeRobotRecorderManager:
 
         Args:
             obs_dict: Current pre-step observation dict from the environment. The consumed entries
-                (``left_arm_joint_pos``, ``right_arm_joint_pos``, the gripper states,
+                (``<manipulator>_joint_pos``, ``<side>_gripper_state``,
                 and the camera RGB tensors) are batched with a leading environment
                 dimension, i.e. shape ``(num_envs, ...)``.
-            action: Action tensor of shape ``(num_envs, 14)``. A 1-D ``(14,)`` action
+            action: Action tensor of shape ``(num_envs, dim)``. A 1-D ``(dim,)`` action
                 is treated as a single environment.
             env_ids (Sequence[int] | None): Slots to record from the full observation
                 and action batches. None records all slots.
@@ -1083,12 +1076,12 @@ class LeRobotRecorderManager:
 
         Args:
             policy_obs: The ``policy`` observation group, batched over environments.
-            actions_np: Actions as a NumPy array of shape ``(num_envs, 14)``.
+            actions_np: Actions as a NumPy array of shape ``(num_envs, dim)``.
             env_id: Environment index whose slice is extracted.
 
         Returns:
-            A dict of LeRobot feature keys for this environment: ``action`` (14,),
-            ``observation.state`` (14,) float32, and each configured
+            A dict of LeRobot feature keys for this environment: ``action`` (dim,),
+            ``observation.state`` (dim,) float32, and each configured
             ``observation.images.*`` as an ``(H, W, 3)`` uint8 array.
         """
         frame = {"action": actions_np[env_id].copy()}
@@ -1102,22 +1095,12 @@ class LeRobotRecorderManager:
                 value = np.asarray(value)
             return value[env_id] if value.ndim >= 1 else value
 
-        left_joint_pos = _env_slice(policy_obs.get("left_arm_joint_pos"))
-        right_joint_pos = _env_slice(policy_obs.get("right_arm_joint_pos"))
-        left_gripper = _env_slice(policy_obs.get("left_gripper_state"))
-        right_gripper = _env_slice(policy_obs.get("right_gripper_state"))
-
-        if left_joint_pos is not None and right_joint_pos is not None:
-            if left_gripper is not None and right_gripper is not None:
-                state = np.concatenate([
-                    left_joint_pos,
-                    left_gripper if left_gripper.ndim >= 1 else [left_gripper],
-                    right_joint_pos,
-                    right_gripper if right_gripper.ndim >= 1 else [right_gripper],
-                ])
-            else:
-                state = np.concatenate([left_joint_pos, right_joint_pos])
-            if len(state) == 14:
+        # State follows the action layout: per manipulator, arm joints then gripper.
+        layout = self._robot_spec.action_layout
+        parts = [_env_slice(policy_obs.get(term)) for term in proprioception_terms(layout)]
+        if all(part is not None for part in parts):
+            state = np.concatenate([np.atleast_1d(part) for part in parts])
+            if len(state) == layout.dim:
                 frame["observation.state"] = state.astype(np.float32)
 
         # Map each camera's policy RGB obs (<name>_camera_rgb) to its LeRobot key
@@ -1503,7 +1486,9 @@ class LeRobotRecorderManager:
         meta_dir = Path(self.dataset.root) / "meta"
         meta_dir.mkdir(exist_ok=True)
 
-        robot_type = self.dataset.meta.info.get("robot_type", "YAM")
+        robot_type = self.dataset.meta.robot_type
+        layout = self._robot_spec.action_layout
+        column_names = layout.column_names()
 
         embodiment = {
             "robot_name": robot_type,
@@ -1528,17 +1513,10 @@ class LeRobotRecorderManager:
             }
         }
 
-        if "observation.state" in self.features:
-            modality["state"]["left_arm"] = {"original_key": "observation.state", "start": 0, "end": 6}
-            modality["state"]["left_gripper"] = {"original_key": "observation.state", "start": 6, "end": 7}
-            modality["state"]["right_arm"] = {"original_key": "observation.state", "start": 7, "end": 13}
-            modality["state"]["right_gripper"] = {"original_key": "observation.state", "start": 13, "end": 14}
-
-        if "action" in self.features:
-            modality["action"]["left_arm"] = {"original_key": "action", "start": 0, "end": 6}
-            modality["action"]["left_gripper"] = {"original_key": "action", "start": 6, "end": 7}
-            modality["action"]["right_arm"] = {"original_key": "action", "start": 7, "end": 13}
-            modality["action"]["right_gripper"] = {"original_key": "action", "start": 13, "end": 14}
+        for group, feature in (("state", "observation.state"), ("action", "action")):
+            if feature in self.features:
+                modality[group] = {key: {"original_key": feature, "start": start, "end": end}
+                                   for key, start, end in layout.segments()}
 
         for key in self.dataset.meta.video_keys:
             if "rgb" in key:
@@ -1588,73 +1566,19 @@ class LeRobotRecorderManager:
                     "pixel_format": "yuv420p"
                 }
 
-        if "observation.state" in self.features:
-            metadata["modalities"]["state"] = {
-                "left_arm": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [6],
-                    "continuous": True,
-                    "joint_names": ["left_joint1.pos", "left_joint2.pos", "left_joint3.pos",
-                                   "left_joint4.pos", "left_joint5.pos", "left_joint6.pos"]
-                },
-                "left_gripper": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [1],
-                    "continuous": True,
-                    "joint_names": ["left_finger.pos"]
-                },
-                "right_arm": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [6],
-                    "continuous": True,
-                    "joint_names": ["right_joint1.pos", "right_joint2.pos", "right_joint3.pos",
-                                   "right_joint4.pos", "right_joint5.pos", "right_joint6.pos"]
-                },
-                "right_gripper": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [1],
-                    "continuous": True,
-                    "joint_names": ["right_finger.pos"]
-                }
+        segments = {
+            key: {
+                "absolute": True,
+                "rotation_type": None,
+                "shape": [end - start],
+                "continuous": True,
+                "joint_names": column_names[start:end],
             }
-
-        if "action" in self.features:
-            metadata["modalities"]["action"] = {
-                "left_arm": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [6],
-                    "continuous": True,
-                    "joint_names": ["left_joint1.pos", "left_joint2.pos", "left_joint3.pos",
-                                   "left_joint4.pos", "left_joint5.pos", "left_joint6.pos"]
-                },
-                "left_gripper": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [1],
-                    "continuous": True,
-                    "joint_names": ["left_finger.pos"]
-                },
-                "right_arm": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [6],
-                    "continuous": True,
-                    "joint_names": ["right_joint1.pos", "right_joint2.pos", "right_joint3.pos",
-                                   "right_joint4.pos", "right_joint5.pos", "right_joint6.pos"]
-                },
-                "right_gripper": {
-                    "absolute": True,
-                    "rotation_type": None,
-                    "shape": [1],
-                    "continuous": True,
-                    "joint_names": ["right_finger.pos"]
-                }
-            }
+            for key, start, end in layout.segments()
+        }
+        for group, feature in (("state", "observation.state"), ("action", "action")):
+            if feature in self.features:
+                metadata["modalities"][group] = segments
 
         with open(meta_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=4)
@@ -1738,6 +1662,23 @@ class PreStepSubtaskTermsObservationsRecorder(RecorderTerm):
 class PreStepSubtaskTermsObservationsRecorderCfg(RecorderTermCfg):
     """Configuration for the subtask terms observation recorder term."""
     class_type: type[RecorderTerm] = PreStepSubtaskTermsObservationsRecorder
+
+
+class PhysicsDrawRecorder(RecorderTerm):
+    """Recorder term that records the episode's physics draw, read back from PhysX after each reset.
+
+    The data shape is documented in :mod:`simscale.domain_randomization.draw`.
+    """
+
+    def record_post_reset(self, env_ids):
+        """Return ("dr_draw/physics", {entity: {property: tensor (len(env_ids), k)}})."""
+        return f"{DR_DRAW_KEY}/physics", read_physics_draw(self._env, self._env.cfg._physics_randomization, env_ids)
+
+
+@configclass
+class PhysicsDrawRecorderCfg(RecorderTermCfg):
+    """Configuration for the physics draw recorder term."""
+    class_type: type[RecorderTerm] = PhysicsDrawRecorder
 
 
 @configclass

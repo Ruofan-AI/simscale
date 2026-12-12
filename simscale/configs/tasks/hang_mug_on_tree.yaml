@@ -11,8 +11,8 @@ robot:
   physics:
     disable_gravity: true
   # Mug controller gains fitted from arm motion recordings.
-  arms:
-    left:
+  articulations:
+    left_arm:
       controller:
         joint1: {stiffness: 48.0, damping: 3.75}
         joint2: {stiffness: 68.0, damping: 3.5}
@@ -20,7 +20,7 @@ robot:
         joint4: {stiffness: 37.0, damping: 1.25}
         joint5: {stiffness: 6.75, damping: 1.25}
         joint6: {stiffness: 14.0, damping: 2.5}
-    right:
+    right_arm:
       controller:
         joint1: {stiffness: 53.0, damping: 4.25}
         joint2: {stiffness: 73.5, damping: 4.0}
@@ -29,10 +29,7 @@ robot:
         joint5: {stiffness: 6.5, damping: 1.25}
         joint6: {stiffness: 10.0, damping: 1.75}
 
-# Thin handles use 120 Hz physics and sweep CCD on both objects.
-sim:
-  dt: 0.00833333333333
-  decimation: 4
+# Thin handles use sweep CCD on both objects (and YAM's 120 Hz physics).
 
 # ---- Objects ---------------------------------------------------------
 # Region size includes the object's footprint; orientation range is ± yaw.
@@ -63,19 +60,20 @@ grasp_detect:
 # ---- Runtime kwargs forwarded to the task-env constructor -----------
 kwargs:
   gripper_grasp_clamp_extra: 0.0075
+# Durations are in seconds and become control steps at the robot's own rate.
 success:
   pick_lift_threshold_m: 0.05
-  pick_required_consecutive_steps: 8
+  pick_required_hold_s: 0.27
   handover_lift_threshold_m: 0.05
-  handover_required_consecutive_steps: 8
+  handover_required_hold_s: 0.27
   hang_min_height_m: 0.05
   hang_min_xy_tolerance_m: 0.10
-  hang_required_consecutive_steps: 30
+  hang_required_hold_s: 1.0
   hang_stability_threshold_m: 0.03
 modes:
   evaluation:
     success:
-      handover_required_consecutive_steps: 30
+      handover_required_hold_s: 1.0
   mimicgen:
     robot:
       controller_randomization:
@@ -119,16 +117,16 @@ grasp_assist:
       disable_pair_collision: true
 
 # ---- MimicGen subtask signals ---------------------------------------
-# Motion signals use link_6 and are evaluated only after the preceding phase
+# Motion signals use the eef body and are evaluated only after the preceding phase
 # has latched. A 30-frame window is 1 s at the 30 Hz source control rate.
 mimic_signals:
-  right_handover_motion_started_delta_m: 0.04   # Euclidean right link_6 displacement after mug lift
+  right_handover_motion_started_delta_m: 0.04   # Euclidean right eef displacement after mug lift
   right_handover_motion_started_window_frames: 30
-  right_retreat_started_delta_m: 0.02           # Euclidean right link_6 displacement after handover
+  right_retreat_started_delta_m: 0.02           # Euclidean right eef displacement after handover
   right_retreat_started_window_frames: 30
-  left_tree_motion_started_delta_m: 0.02        # Euclidean left link_6 displacement after right retreat
+  left_tree_motion_started_delta_m: 0.02        # Euclidean left eef displacement after right retreat
   left_tree_motion_started_window_frames: 30
-  right_motion_started_delta_m: 0.01            # forward (+X) right link_6 displacement toward tree
+  right_motion_started_delta_m: 0.01            # forward (+X) right eef displacement toward tree
   right_motion_started_window_frames: 30
   post_hang_arm_away_delay: 15                  # steps (0.5 s)
 

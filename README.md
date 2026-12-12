@@ -1100,13 +1100,81 @@ Start with the calibration you have for the new robot. Keep measured values in Y
 
 1. **Describe the robot** in `simscale/configs/robot/<name>.yaml`. Specify arm base poses, open and closed gripper positions, camera poses and intrinsics, finger geometry, PD gains, and grasp thresholds. Call `get_robot("<name>")` to load the file as a `RobotSpec`. [YAM configuration](simscale/configs/robot/yam.yaml), [RobotSpec](simscale/robot/spec.py)
 
-2. **Bind the robot to Isaac Lab** in `simscale/robot/<name>/`. Use `ArticulationCfg` to load its USD model and configure joint drives and gains. Define which joint each action column controls. [YAM package](simscale/robot/yam), [YAM action layout](simscale/robot/yam/action.py)
+2. **Bind the robot to Isaac Lab** in `simscale/robot/<name>/`. Use `ArticulationCfg` to load its USD model and configure joint drives and gains. Map each manipulator's joints and bodies by name in the YAML; the action layout (arm joints, then one gripper column, per manipulator) follows from it. Register the builder module in `ROBOTS`. [YAM package](simscale/robot/yam), [Action layout](simscale/robot/manipulator.py), [Robot registry](simscale/robot/registry.py)
 
    For two arms with parallel-jaw grippers, subclass `BimanualRobot` and pass it your robot’s specification. For a different hand, implement its grasp checks in an `EndEffector` subclass. Set `END_EFFECTOR_CLS` on your arm class to use that hand, then set `ARM_CLS` on your robot class to use that arm. [BimanualRobot](simscale/robot/bimanual_robot.py), [YamRobot](simscale/robot/yam/yam.py)
 
 3. **Build and register an environment for the new robot.** Define a scene with its arms and cameras. For joint position control, declare a `JointPositionActionCfg` for each arm and gripper in action order. Expose their positions as observations. The YAM factory builds a YAM scene, and its environment constructs a `YamRobot`. Give your robot a factory that loads its own specification and constructs its robot class, then register its tasks with Gymnasium. If the joint layout changes, adapt any YAM-specific teleoperation or policy code you plan to use. [YAM base environment and factory](simscale/envs/tasks/yam_bimanual_env.py), [YAM policy interface](simscale/evaluation/yam_policy_wrapper.py)
 
 To recalibrate the existing YAM, edit its camera poses, gains, table geometry, or finger geometry in the [YAM configuration](simscale/configs/robot/yam.yaml).
+
+#### OpenArm
+
+OpenArm is the second registered robot: one bimanual articulation, 16 action columns `[7, 1, 7, 1]` (each arm's 7 joint targets, then its finger target, 0 m closed to 0.0472 m open). Pass `--robot openarm` to any script that takes `--robot`. Recordings carry their robot, so annotation, generation and replay read it from the HDF5. Its YAML runs a calibrated explicit motor law at 40 Hz control and 1 kHz CPU physics, so OpenArm runs on the CPU even when a GPU is free. [OpenArm configuration](simscale/configs/robot/openarm.yaml)
+
+**Record with the Quest on the desk.** This machine's launcher is `~/Romoya/simscale-quest-desk.sh` (it lives outside the repository). It starts CloudXR to the headset over USB and `scripts/teleop_quest.py` with a WebRTC livestream for the Mac client.
+
+```bash
+bash ~/Romoya/simscale-quest-desk.sh start   # wear the headset and hold both controllers until it prints READY,
+                                            # then put the headset on the desk facing you
+bash ~/Romoya/simscale-quest-desk.sh stop
+```
+
+Episodes go to `~/Romoya/simscale-quest-data/<stamp>/openarm_pot_quest.hdf5`. Controls:
+
+| Input | Action |
+| :--- | :--- |
+| Grip | Clutch. Release, then squeeze, to move that arm |
+| Trigger | Close that gripper |
+| Right A | Start recording |
+| Right B | Save the episode. A save succeeds only if the task succeeded |
+| Left X | Discard the episode and reset |
+
+The teleop IK keeps each arm out of two joint bands, the `ik_keep_out` entries in the YAML: joint 2 in `[-2.3, -0.85]` rad on the left (`[0.85, 2.3]` on the right), and joint 4 in `[-0.7, 0.7]` rad on both arms. In these bands joint axes align. Carrying the pot through them swings the aligned joints at the speed cap and drops the pot.
+
+**Data pipeline.** Keep only placed episodes, annotate, generate, and keep again before the LeRobot export:
+
+```bash
+# 1. Keep episodes whose final pot pose rests on the cooktop
+.venv/bin/python scripts/openarm/check_pot_placement.py teleop.hdf5 --json placement.json
+.venv/bin/python scripts/mimic/keep_placed.py placed.hdf5 teleop.hdf5 --placement placement.json
+
+# 2. Annotate subtask boundaries
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/mimic/annotate_demos.py --task PutPotOnCooktop-Mimic-v0 \
+  --input_file placed.hdf5 --output_file annotated.hdf5 --assets_root_path objects --auto --headless
+
+# 3. Generate; --enable_physics_randomization is optional
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/mimic/generate_dataset.py --task PutPotOnCooktop-Mimic-v0 \
+  --input_file annotated.hdf5 --output_root gen --generation_num_trials 10 --assets_root_path objects --headless
+
+# 4. Keep the generated episodes that really placed the pot
+.venv/bin/python scripts/openarm/check_pot_placement.py gen/mimic_state_gen.hdf5 --json gen_placement.json
+.venv/bin/python scripts/mimic/keep_placed.py kept.hdf5 gen/mimic_state_gen.hdf5 --placement gen_placement.json
+
+# 5. Render the LeRobot dataset with the Kit RTX camera renderer
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/replay_data.py --task PutPotOnCooktop-v0 \
+  --dataset_file kept.hdf5 --assets_root_path objects --output_root lerobot --replay_mode state \
+  --observation_modalities="rgb,proprioception" --enable_cameras --camera_renderer isaac_rtx --headless
+```
+
+**Evaluation.** The Phase 5 scripted two-hand pot program is an evaluation policy for OpenArm. It reads the simulator's pot, cooktop and TCP poses, like the YAM programs. An episode takes about 1,015 control steps (25 s at 40 Hz), so raise `--timeout-steps`. Each env-step costs about 58 ms of CPU physics and IK, so run time grows with the episode count, not the number of parallel envs. This command (2 episodes on each of the three pairs) takes about 7 minutes.
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/eval/evaluate.py --task PutPotOnCooktop-v0 --robot openarm \
+  --assets-root ./objects --asset-category pot=Pot_eval --asset-category cooktop=Cooktop_eval \
+  --policy scripts.openarm.scripted_pot_episode:create_policy \
+  --output-root results/PutPotOnCooktop_openarm \
+  --episodes 2 --num-envs 2 --timeout-steps 1200 \
+  --observations proprioception --headless --camera-renderer isaac_rtx
+```
+
+On pair `000000` the program placed 57 of 103 episodes (55%, 17 seeds). Evaluation draws every pot pose at random. 43 of the 46 failures ran out the 1,200 steps without placing the pot, and 3 ended early when the task terminated. This command placed 5 of 6. A learned OpenArm policy plugs in like a YAM one ([Plug In Your Model](#plug-in-your-model)): `YamPolicyInputs.state` and the predicted actions are 16 wide, and named action components use the widths `left_arm` 7, `left_gripper` 1, `right_arm` 7 and `right_gripper` 1.
+
+**Known issues.**
+
+- On NVIDIA driver 620 the default OVRTX camera renderer segfaults. Pass `--camera_renderer isaac_rtx` (`--camera-renderer isaac_rtx` for `evaluate.py`).
+- The pinned LeRobot fork decodes videos with `torchvision.io.VideoReader`, which torchvision 0.26 removed, under either `video_backend`. `LeRobotDataset(..., local_files_only=True)` loads the non-video columns (`action` and `observation.state`, 16 wide), but indexing a frame fails.
+- About 50–60% of generation attempts produce an episode that `check_pot_placement.py` places on the cooktop. Size `--generation_num_trials` for that rate and always run step 4.
 
 </details>
 

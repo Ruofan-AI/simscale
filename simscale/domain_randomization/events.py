@@ -623,6 +623,40 @@ def _apply_color_tint_recursive(stage, prim, tint_range: tuple) -> None:
             _apply(child)
 
     _apply(prim)
+    return [float(c) for c in tint]
+
+
+class _PickRecorder:
+    """Material library proxy that records the material paths handed out for one asset."""
+
+    def __init__(self, library, picks: list):
+        self.library, self.picks = library, picks
+
+    def get_random_material(self, object_name=None):
+        path = self.library.get_random_material(object_name=object_name)
+        if path:
+            self.picks.append(str(path))
+        return path
+
+    def bind_to_prim(self, *args, **kwargs):
+        return self.library.bind_to_prim(*args, **kwargs)
+
+
+def _read_dome_light(stage, path: str) -> dict:
+    """The dome light's applied intensity, color and environment map, read from the stage."""
+    from pxr import UsdGeom, UsdLux
+
+    prim = stage.GetPrimAtPath(path)
+    light = UsdLux.DomeLight(prim)
+    draw = {"intensity": [float(light.GetIntensityAttr().Get())],
+            "color_rgb": [float(c) for c in light.GetColorAttr().Get()]}
+    texture = light.GetTextureFileAttr().Get()
+    if texture and texture.path:
+        draw["hdri"] = texture.path
+        for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+            if op.GetOpType() == UsdGeom.XformOp.TypeRotateZ:
+                draw["hdri_rotation_deg"] = [float(op.Get())]
+    return draw
 
 
 class DomainRandomizationManager:
@@ -646,6 +680,9 @@ class DomainRandomizationManager:
         self._env: Optional["ManagerBasedEnv"] = None
         self._initialized = False
         self._step_count = 0  # Track steps for interval-based randomization
+        # The visual branch of each env's draw (simscale.domain_randomization.draw), from the
+        # last apply_randomization that covered it.
+        self.last_draw: Dict[int, dict] = {}
 
     @property
     def is_enabled(self) -> bool:
@@ -724,6 +761,7 @@ class DomainRandomizationManager:
             return
 
         stage = self._env.sim.stage
+        draws = {env_idx: {} for env_idx in env_ids.tolist()}
 
         # Get list of assets to randomize
         assets_to_randomize = []
@@ -738,10 +776,10 @@ class DomainRandomizationManager:
         if self.cfg.materials.randomize_workstation:
             assets_to_randomize.append(("Workstation", "/World/envs/env_{idx}/Workstation"))
 
-        # Add robot arms if enabled
+        # Add the robot's articulations (YAM: LeftArm and RightArm, OpenArm: Robot) if enabled
+        robot_roots = [a.prim_root for a in self._env.cfg._robot_spec.articulations.values()]
         if self.cfg.materials.randomize_robot_arms:
-            assets_to_randomize.append(("LeftArm", "/World/envs/env_{idx}/LeftArm"))
-            assets_to_randomize.append(("RightArm", "/World/envs/env_{idx}/RightArm"))
+            assets_to_randomize.extend((root, f"/World/envs/env_{{idx}}/{root}") for root in robot_roots)
 
         # Material randomization. One coherent material is rebound through the
         # asset's visual binding owners, without structurally editing a live
@@ -757,7 +795,7 @@ class DomainRandomizationManager:
                         # Extract object name from path (e.g., "/World/envs/env_0/obj_0" -> "obj_0")
                         # For workstation/arms, use the asset name directly
                         object_name = None
-                        if asset_name in ["Workstation", "LeftArm", "RightArm"]:
+                        if asset_name == "Workstation" or asset_name in robot_roots:
                             object_name = asset_name
                         elif asset_name in self.cfg.materials.object_names:
                             object_name = asset_name
@@ -767,6 +805,8 @@ class DomainRandomizationManager:
                         library = self._material_library
                         if self._material_properties is not None:
                             library = ObjectMaterialLibrary(library, self._material_properties, prim_path)
+                        picks = draws[env_idx].setdefault("materials", {}).setdefault(asset_name, [])
+                        library = _PickRecorder(library, picks)
                         _bind_random_material_for_asset(
                             stage,
                             prim,
@@ -778,27 +818,30 @@ class DomainRandomizationManager:
 
         if self.cfg.materials.enabled and self._material_properties is not None:
             for env_idx in env_ids.tolist():
-                for _, path_template in assets_to_randomize:
+                for asset_name, path_template in assets_to_randomize:
                     prim = stage.GetPrimAtPath(path_template.format(idx=env_idx))
                     if prim.IsValid():
-                        self._material_properties.apply(prim)
+                        samples = self._material_properties.apply(prim)
+                        draws[env_idx].setdefault("properties", {})[asset_name] = samples["parameters"]
 
         # In-place color tint for workstation and robot arms (keeps original textures)
         if self.cfg.materials.enabled and self.cfg.materials.tint_workstation_and_robots:
-            tint_targets = []
-            tint_targets.append("/World/envs/env_{idx}/Workstation")
-            tint_targets.append("/World/envs/env_{idx}/LeftArm")
-            tint_targets.append("/World/envs/env_{idx}/RightArm")
+            tint_targets = ["Workstation", *robot_roots]
             for env_idx in env_ids.tolist():
-                for path_template in tint_targets:
-                    prim_path = path_template.format(idx=env_idx)
+                for name in tint_targets:
+                    prim_path = f"/World/envs/env_{env_idx}/{name}"
                     prim = stage.GetPrimAtPath(prim_path)
                     if prim.IsValid():
-                        _apply_color_tint_recursive(stage, prim, self.cfg.materials.tint_range)
+                        tint = _apply_color_tint_recursive(stage, prim, self.cfg.materials.tint_range)
+                        draws[env_idx].setdefault("tint", {})[name] = tint
 
-        # Lighting randomization (global)
+        # Lighting randomization (global: one dome light, so every env records the same values)
         if self.cfg.lighting.enabled and self._lighting_randomizer is not None:
             self._lighting_randomizer.randomize(stage)
+            lighting = _read_dome_light(stage, self._lighting_randomizer.dome_light_path)
+            for draw in draws.values():
+                draw["lighting"] = lighting
+        self.last_draw.update(draws)
 
     def refresh_property_rendering(self, env_ids):
         """Refresh observations after appearance edits without stepping physics."""

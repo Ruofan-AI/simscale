@@ -1,0 +1,144 @@
+# Calibrated OpenArm: one bimanual articulation from arena's released USD
+# (variant umi_grippers_v3), driven by arena's fitted explicit motor law.
+# Measured facts: openarm-simscale-design.md section 2 and the Phase 1-2 probes.
+
+# The calibrated law accepts only 40 Hz control at 1 kHz physics on CPU PhysX, with
+# Isaac Lab's explicit actuator path (not Newton actuators).
+simulation:
+  physics_dt: 0.001
+  decimation: 25
+  use_newton_actuators: false
+  enhanced_determinism: true
+  device: cpu
+
+# The USD is not vendored (~90 MB). It is verified against its sha256 before use.
+# ~ and environment variables expand. drive_profile sets joint 1-2 motor damping
+# (vr-shoulder-kd30 is arena's documented Quest setting).
+articulations:
+  robot:
+    usd: ~/Romoya/romoya-issac-arena/outputs/calibrated-openarm-v4-download/robot.usdc
+    prim_root: Robot
+    # Root (openarm_body_link origin) in the env frame, which is the workstation frame:
+    # body front face 3 cm behind the table's near edge (x 0.298), shoulders 0.30 m above
+    # the table top (design section 5.3; measured by scripts/openarm/probe_scene.py).
+    position: [0.173, 0.0, 0.35]
+    quaternion: [1.0, 0.0, 0.0, 0.0]
+    drive_profile: vr-shoulder-kd30
+    # Reflected motor rotor inertia per arm joint (joint 1..7, kg m^2), added to PhysX's
+    # joint-space inertia through the arm actuators; the USD authors none. Fitted on the real
+    # arms: openarm-sim2real docs/calibration.md (2026-11-11 armature entry),
+    # teleop/stream_profile.py inertia_ff_armature_kg_m2. Without it, aligned joint axes
+    # (joint 2 near +-pi/2, or a straight elbow) leave ~1e-3 kg m^2 for the motor's 1 kHz
+    # explicit damping and the law diverges (dt * M^-1 Kd up to 26); with it the maximum over
+    # the joint box is 0.55 at kd 30 (stable below 2).
+    arm_armature: [0.05, 0.05, 0.05, 0.05, 0.005, 0.005, 0.005]
+
+# Pad keypoints [tip, base1, base2] in each finger body's frame, on the pad face that meets
+# the other finger. Measured from the SpatulaContactPad cubes, identical on both arms: the
+# pad spans x -0.0159..0.0099 and z 0.06..0.1376. Finger +z points out of the fingers, so
+# the tip (z 0.1376) is the TCP's fingertip plane and the pad centroid is 0.0388 m behind it.
+openarm_lf_keypoints: &openarm_lf_keypoints
+  - [-0.0030, -0.005, 0.1376]   # tip
+  - [-0.0159, -0.005, 0.0600]   # base 1
+  - [0.0099, -0.005, 0.0600]    # base 2
+openarm_rf_keypoints: &openarm_rf_keypoints
+  - [-0.0030, 0.005, 0.1376]
+  - [-0.0159, 0.005, 0.0600]
+  - [0.0099, 0.005, 0.0600]
+
+# Home is a ready pose for the YAM workstation mount: elbows out and up, TCPs at
+# (0.38, +-0.22, 1.10) in the world with the fingers pointing forward and 30 deg down. Every
+# link clears the table by 0.34 m and the pot's reset volume by 0.12 m, so a reset never
+# lands in the pot and a move to the pot never passes under the table's near edge. Joints
+# are at least 0.2 rad inside their limits. arena's tabletop home (0, 0, 0, pi/2, 0, 0, 0)
+# puts the forearms 8 cm above the table at y +-0.153, through the pot
+# (scripts/openarm/probe_scene.py --gate hold --home arena).
+openarm_left_home: &openarm_left_home [-1.31, -2.45, 0.08, 2.24, 0.62, -0.35, -1.25]
+openarm_right_home: &openarm_right_home [1.31, 2.45, -0.08, 2.24, -0.62, 0.35, 1.25]
+
+# Both manipulators live in the one articulation. PhysX interleaves their joints, so
+# everything is addressed by name. Fingers are 0 m closed, 0.0472 m open (the opposite
+# sign of YAM). finger_joint2's authored mimic is inert, so it mirrors the command.
+manipulators:
+  left_arm:
+    side: left
+    articulation: robot
+    arm_joints: [openarm_left_joint1, openarm_left_joint2, openarm_left_joint3, openarm_left_joint4,
+                 openarm_left_joint5, openarm_left_joint6, openarm_left_joint7]
+    gripper:
+      command_joint: openarm_left_finger_joint1
+      mirror_joints: [openarm_left_finger_joint2]
+      open: 0.0472
+      closed: 0.0
+    eef_body: openarm_left_ee_tcp       # fingertip plane; +Z approach, Y closing
+    attach_body: openarm_left_hand
+    fingers:
+      lf: {path: openarm_left_left_finger, keypoints: *openarm_lf_keypoints}
+      rf: {path: openarm_left_right_finger, keypoints: *openarm_rf_keypoints}
+    home: *openarm_left_home
+    # Joint values the teleop IK keeps out of (scripts/teleop_quest.py driver): kinematic
+    # singularities. Near joint2 = -pi/2 the joint 1 and joint 3 axes align, and with a
+    # straight elbow (joint4 near 0) joints 3 and 5 align. Carrying the pot through them, the
+    # IK swings the aligned joints at the joint speed cap or parks joints on their bounds, and
+    # the TCP falls 8-14 cm behind the hand, which drops the pot. Measured with the arm
+    # armature on 36 held-out pots (virtual operator, seeds 1-2): 22 placed with these bands,
+    # 17 without, and 3 vs 9 pots dropped after a two-hand lift. (The motor law itself is
+    # stable in the bands once the armature is in: dt * M^-1 Kd <= 0.55.)
+    ik_keep_out: {openarm_left_joint2: [-2.3, -0.85], openarm_left_joint4: [-0.7, 0.7]}
+  right_arm:
+    side: right
+    articulation: robot
+    arm_joints: [openarm_right_joint1, openarm_right_joint2, openarm_right_joint3, openarm_right_joint4,
+                 openarm_right_joint5, openarm_right_joint6, openarm_right_joint7]
+    gripper:
+      command_joint: openarm_right_finger_joint1
+      mirror_joints: [openarm_right_finger_joint2]
+      open: 0.0472
+      closed: 0.0
+    eef_body: openarm_right_ee_tcp
+    attach_body: openarm_right_hand
+    fingers:
+      lf: {path: openarm_right_left_finger, keypoints: *openarm_lf_keypoints}
+      rf: {path: openarm_right_right_finger, keypoints: *openarm_rf_keypoints}
+    home: *openarm_right_home
+    ik_keep_out: {openarm_right_joint2: [0.85, 2.3], openarm_right_joint4: [-0.7, 0.7]}
+
+# Keep the USD's finger pad friction (0.5). Phase 5 A/B on scripted two-hand pot episodes
+# found no gain from YAM's 2.0 (6/20 successes at 2.0 and at 0.5, same poses); failures
+# came from reach, approach contacts and IK, not handle slip.
+finger_friction: null
+
+# Grasp detection checks force on each finger and where contact lies along the pad
+# (0 = fingertip plane, 1 = pad base), as for YAM. Tasks may turn the pad check off.
+grasp:
+  normal_force_thresh: 0.1
+  check_pad: true
+  pad_min_frac: 0.0
+  pad_max_frac: 1.0
+  # A grasp also holds while one finger touches and the object keeps the jaw this far open
+  # of its command. Holding a pot with both arms, the other arm loads one pad (~10 N) and
+  # leaves the opposite pad at 0-2 N, flickering across the force threshold (Phase 5).
+  blocked_jaw_m: 0.002
+  # Average each finger's force over the control step's 25 physics steps. The loaded pad's
+  # contact chatters between substeps (0 to 18 N), so the last substep alone is aliased.
+  average_substeps: true
+
+# Top camera only; wrist cameras on openarm_<side>_hand come with the scene work.
+cameras:
+  intrinsic_resolution: [640, 480]
+  top:
+    prim_path: "{ENV_REGEX_NS}/TopCamera"
+    position: [0.08601, 0.015, 1.72]
+    quaternion_opengl: [0.68301, 0.18301, -0.18301, -0.68301]
+    intrinsics: {fx: 392.195617675781, fy: 391.722351074219, cx: 318.389434814453, cy: 237.876312255859}
+    lerobot_key: top_rgb
+
+# Gain randomization scales the arm actuators' solver stiffness and damping. The calibrated
+# arms have none (the explicit motor law keeps its own fitted kp and kd), so it would be a
+# no-op, and enabling it is an error.
+controller_randomization:
+  enabled: false
+
+# The calibrated law includes gravity, so the arms keep it.
+physics:
+  disable_gravity: false

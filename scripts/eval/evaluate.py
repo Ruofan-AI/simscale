@@ -19,10 +19,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from simscale.configs import get_task_config
+from simscale.configs import get_task_config, robot_overrides
+from simscale.configs.loader import deep_merge
 from simscale.evaluation.assets import discover_asset_selections, task_roles
 from simscale.evaluation.protocol import summarize_results
-from simscale.robot.spec import get_robot
+from simscale.rendering.settings import CAMERA_RENDERERS
+from simscale.robot.spec import robot_from_config
 
 
 def _asset_category(value: str) -> tuple[str, str]:
@@ -60,9 +62,10 @@ def _run_signature(args, assets: dict[str, str], policy_config: dict, task_overr
     settings["task_overrides_contents"] = task_overrides
     settings["policy_module_source"] = _module_source_hash(args.policy)
     settings["model_module_source"] = _module_source_hash(policy_config.get("model"))
-    task_config = get_task_config(args.task, "evaluation", task_overrides)
+    task_config = get_task_config(args.task, "evaluation",
+                                  deep_merge(task_overrides, robot_overrides(args.robot) or {}))
     settings["task_config"] = task_config
-    settings["robot_config"] = get_robot("yam", overrides=task_config.get("robot")).raw
+    settings["robot_config"] = robot_from_config(task_config).raw
     encoded = json.dumps(settings, sort_keys=True, separators=(",", ":"), default=str)
     return sha256(encoded.encode()).hexdigest()
 
@@ -89,6 +92,7 @@ def main() -> int:
     """Distribute asset selections across devices and write the rollout summary."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", required=True)
+    parser.add_argument("--robot", help="Robot config name (default: the task config's robot)")
     parser.add_argument("--assets-root", type=Path,
                         help="Objects root (default: ./objects)")
     parser.add_argument("--asset-category", action="append", type=_asset_category,
@@ -110,6 +114,9 @@ def main() -> int:
     parser.add_argument("--camera-width", type=int)
     parser.add_argument("--camera-height", type=int)
     parser.add_argument("--image-downsample-factor", type=int)
+    parser.add_argument("--camera-renderer", choices=CAMERA_RENDERERS,
+                        help="Camera backend for the workers (default: theirs, ovrtx). "
+                             "Evaluate with the renderer the training images were exported with.")
     parser.add_argument("--enable-domain-randomization", action="store_true")
     parser.add_argument("--hdris-path")
     parser.add_argument("--materials-path")
@@ -140,6 +147,9 @@ def main() -> int:
         parser.error("No asset selections found")
     args.output_root.mkdir(parents=True, exist_ok=True)
     worker = Path(__file__).resolve().parents[2] / "simscale/evaluation/worker.py"
+    # A robot that needs CPU physics (OpenArm) still renders on the queue's GPU.
+    robot_device = robot_from_config(
+        get_task_config(args.task, "evaluation", robot_overrides(args.robot) or {})).simulation.device
     records = []
     for pair in pairs:
         output = args.output_root / pair.name / "eval_metadata.json"
@@ -153,6 +163,7 @@ def main() -> int:
         for role, path in pair.assets.items():
             command += ["--asset", f"{role}={path}"]
         for flag, value in [
+            ("--robot", args.robot),
             ("--policy-config", args.policy_config),
             ("--task-description", args.task_description),
             ("--task-overrides", args.task_overrides),
@@ -161,6 +172,7 @@ def main() -> int:
             ("--camera_width", args.camera_width),
             ("--camera_height", args.camera_height),
             ("--image_downsample_factor", args.image_downsample_factor),
+            ("--camera_renderer", args.camera_renderer),
         ]:
             if value is not None:
                 command += [flag, str(value)]
@@ -232,7 +244,7 @@ def main() -> int:
             environment = os.environ.copy()
             if device != "cpu":
                 environment["CUDA_VISIBLE_DEVICES"] = device
-            command += ["--device", "cpu" if device == "cpu" else "cuda:0"]
+            command += ["--device", "cpu" if "cpu" in (device, robot_device) else "cuda:0"]
             with (output.parent / "worker.log").open("w") as log:
                 completed = subprocess.run(command, env=environment, stdout=log,
                                            stderr=subprocess.STDOUT, check=False)

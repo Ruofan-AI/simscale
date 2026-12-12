@@ -35,36 +35,17 @@ def extract_background_mask(env, sensor_cfg):
     return mask
 
 
-def get_arm_joint_pos(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Return the 6-DOF arm joint positions, excluding the gripper joints.
+def joint_positions(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Return the positions of the joints ``asset_cfg`` names, in its resolved order.
 
-    Args:
-        env (ManagerBasedRLEnv): Task environment exposing the arm articulation in its scene.
-        asset_cfg (SceneEntityCfg): Configuration identifying the arm articulation.
-
-    Returns:
-        torch.Tensor: float, shape (num_envs, 6); the first six joint positions.
-    """
-    asset = env.scene[asset_cfg.name]
-    return asset.data.joint_pos.torch[:, :6]
-
-
-def get_gripper_continuous_state(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Return the continuous gripper state as the leading finger joint position.
-
-    Both fingers are mirrored to the same value, so the joint at index 6 is read as a proxy for
-    the gripper opening. Its range is approximately -0.0475 (open) to 0.0 (closed).
-
-    Args:
-        env (ManagerBasedRLEnv): Task environment exposing the arm articulation in its scene.
-        asset_cfg (SceneEntityCfg): Configuration identifying the arm articulation.
+    Proprioception terms name a manipulator's arm joints (with ``preserve_order``) or its
+    gripper command joint, so the result never depends on the articulation's joint order.
 
     Returns:
-        torch.Tensor: float, shape (num_envs, 1); the finger joint position.
+        torch.Tensor: float, shape (num_envs, len(asset_cfg.joint_ids)).
     """
     asset = env.scene[asset_cfg.name]
-    finger_pos = asset.data.joint_pos.torch[:, 6]
-    return finger_pos.unsqueeze(-1)
+    return asset.data.joint_pos.torch[:, asset_cfg.joint_ids]
 
 
 # ===========================================================================
@@ -88,91 +69,30 @@ def intrinsics_to_matrix(intrinsics: Dict[str, float]) -> List[float]:
         0.0, 0.0, 1.0
     ]
 
-def setup_camera_viewports_fallback():
-    """Create viewport windows for the top and left/right wrist cameras from hardcoded prim paths.
-
-    Fallback used when ``setup_real_camera_viewports_from_scene`` cannot resolve cameras from the
-    scene object. Delegates to the shared ``_setup_camera_viewport`` helper.
-
-    Returns:
-        tuple: ``(top_viewport, left_wrist_viewport, right_wrist_viewport)`` viewport windows.
-    """
-    top_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/TopCamera",
-        "Top Camera View",
-        (720, 540),
-        position_type="top",
-    )
-    left_wrist_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/LeftArm/arm/link_6/wrist_camera",
-        "Left Wrist Camera",
-        (720, 540),
-        position_type="left_wrist",
-    )
-    right_wrist_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/RightArm/arm/link_6/wrist_camera",
-        "Right Wrist Camera",
-        (720, 540),
-        position_type="right_wrist",
-    )
-    return top_viewport, left_wrist_viewport, right_wrist_viewport
-
-
 def setup_real_camera_viewports_from_scene(scene):
-    """Create viewport windows bound to the top and wrist cameras resolved from the scene.
+    """Create viewport windows bound to the scene's top and wrist cameras.
+
+    Each camera's prim path is its sensor's path in env 0. A camera the robot does not have
+    (OpenArm has only ``top``) gets no window.
 
     Args:
-        scene (InteractiveScene): Scene containing the ``top_camera``, ``left_wrist_camera``, and
-            ``right_wrist_camera`` sensors.
+        scene (InteractiveScene): Scene whose ``<name>_camera`` sensors the robot config created.
 
     Returns:
         tuple: ``(top_viewport, left_wrist_viewport, right_wrist_viewport)`` viewport windows;
-            each entry is None if its camera is unavailable, and all three are None when the
-            scene is None.
+            each entry is None if the scene has no such camera.
     """
-    if scene is None:
-        print("[WARNING] No scene available for real camera viewports")
-        return None, None, None
-    
-    cameras = {}
-    cameras["top_camera"] = scene["top_camera"]
-    cameras["left_wrist_camera"] = scene["left_wrist_camera"]
-    cameras["right_wrist_camera"] = scene["right_wrist_camera"]
-    
-    if not cameras:
-        print("[WARNING] No cameras found in scene for real camera viewports")
-        return None, None, None
-    
-    # Setup viewports for each available camera
-    top_viewport = None
-    left_wrist_viewport = None
-    right_wrist_viewport = None
-    
-    if "top_camera" in cameras:
-        top_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/TopCamera",
-            "Top Camera (Real)",
-            (480, 360),
-            position_type="top"
-        )
-
-    if "left_wrist_camera" in cameras:
-        left_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/LeftArm/arm/link_6/wrist_camera",
-            "Left Wrist Camera (Real)",
-            (480, 360),
-            position_type="left_wrist"
-        )
-
-    if "right_wrist_camera" in cameras:
-        right_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/RightArm/arm/link_6/wrist_camera",
-            "Right Wrist Camera (Real)",
-            (480, 360),
-            position_type="right_wrist"
-        )
-    
-    return top_viewport, left_wrist_viewport, right_wrist_viewport
+    viewports = []
+    for name in ("top", "left_wrist", "right_wrist"):
+        camera = scene.sensors.get(f"{name}_camera")
+        if camera is None:
+            viewports.append(None)
+            continue
+        prim_path = camera.cfg.prim_path.replace(scene.env_regex_ns, scene.env_prim_paths[0])
+        title = name.replace("_", " ").title()
+        viewports.append(_setup_camera_viewport(
+            prim_path, f"{title} Camera (Real)", (480, 360), position_type=name))
+    return tuple(viewports)
 
 
 def _setup_camera_viewport(cam_prim_path, window_title, size, position_type="top"):

@@ -5,7 +5,7 @@ import importlib
 import math
 
 from simscale.configs import loader
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import get_robot, robot_from_config
 
 TASKS = {
     "pot": ("PutPotOnCooktop-v0", "put_pot_on_cooktop", "PutPotOnCooktopManagerEnvCfg"),
@@ -36,11 +36,12 @@ def resolve_robot_settings(side, device, physics_hz=None):
         physics_hz (float | None): Integration rate; None uses the shared timestep.
 
     Returns:
-        tuple: Simulation config, arm config, robot spec, and reproducibility metadata.
+        tuple: Simulation config, arm config, robot spec, the arm's manipulator, and
+            reproducibility metadata.
     """
     from isaaclab.sim import SimulationCfg
     from isaaclab_physx.physics import PhysxCfg
-    from simscale.robot.yam import build_yam_articulation
+    from simscale.robot.yam import build_articulations
 
     if side not in (None, "left", "right"):
         raise ValueError("Arm side must be 'left' or 'right'")
@@ -49,21 +50,28 @@ def resolve_robot_settings(side, device, physics_hz=None):
     physics_hz = 1 / settings["dt"] if physics_hz is None else physics_hz
     if not math.isfinite(physics_hz) or physics_hz <= 0:
         raise ValueError("--physics_hz must be positive and finite")
-    spec = get_robot("yam", overrides={"physics": {"disable_gravity": True}})
+    # YAM manipulators share their articulation's name; side None loads the left arm
+    # with its per-arm controller override removed, i.e. the shared gains.
+    articulation = f"{side or 'left'}_arm"
+    overrides = {"physics": {"disable_gravity": True}}
+    if side is None:
+        overrides["articulations"] = {articulation: {"controller": None}}
+    spec = get_robot("yam", overrides=overrides)
+    (manipulator,) = spec.manipulators_of(articulation)
     sim = SimulationCfg(
         dt=1 / physics_hz, device=device, use_newton_actuators=False,
         enable_scene_query_support=settings["enable_scene_query_support"],
         physics=PhysxCfg(**settings["physx"]),
     )
     sim.visualizers = {}
-    arm = build_yam_articulation(spec, side=side)
+    arm = build_articulations(spec)[articulation]
     metadata = dict(
         task="yam", side=side, physics_hz=physics_hz,
         shared_sim_config=deepcopy(settings), robot_config=deepcopy(spec.raw),
         fixture_physics=plain(sim.physics.to_dict()), arm_config=plain(arm.to_dict()),
         fixture="Isolated YAM arm with gravity disabled; no task objects or contacts.",
     )
-    return sim, arm, spec, metadata
+    return sim, arm, spec, manipulator, metadata
 
 
 def resolve_task_settings(task, side, device, mode="replay", config_overrides=None):
@@ -81,9 +89,9 @@ def resolve_task_settings(task, side, device, mode="replay", config_overrides=No
     cfg = getattr(module, class_name)()
     resolved = loader.resolve(env_name, mode, overrides=config_overrides)
     _apply_resolved_config(cfg, resolved)
-    spec = get_robot("yam", overrides=resolved.get("robot"))
-    if spec.gripper_model != "yam" or not spec.disable_gravity:
-        raise ValueError("This fixture requires the linear YAM gripper and gravity-disabled arm")
+    spec = robot_from_config(resolved)
+    if spec.name != "yam" or not spec.disable_gravity:
+        raise ValueError("This fixture requires the YAM robot and a gravity-disabled arm")
     cfg._robot_spec = spec
     cfg.scene.build_from_spec(spec)
     cfg.sim.device = device
@@ -105,10 +113,11 @@ def resolve_task_settings(task, side, device, mode="replay", config_overrides=No
                       if row[f"solver_{axis}_iteration_count"] is not None]
             setattr(sim.physics, low, min(getattr(sim.physics, high), max([getattr(sim.physics, low), *values])))
     sim.visualizers = {}
-    arm = deepcopy(getattr(cfg.scene, side + "_arm"))
+    manipulator = spec.manipulator(f"{side}_arm")
+    arm = deepcopy(getattr(cfg.scene, manipulator.articulation))
     metadata = dict(task=task, side=side, mode=mode, resolved_config=resolved,
                     task_physics=plain(cfg.sim.physics.to_dict()), fixture_physics=plain(sim.physics.to_dict()),
                     arm_config=plain(arm.to_dict()), actor_iteration_requests=requests,
                     task_action_hz=1 / (cfg.sim.dt * cfg.decimation),
                     fixture="Isolated free-air arm. GPU budget includes configured scene actors; task contact behavior is not tested.")
-    return sim, arm, spec, metadata
+    return sim, arm, spec, manipulator, metadata

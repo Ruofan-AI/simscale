@@ -2,6 +2,7 @@
 
 from isaaclab.utils import configclass
 
+from simscale.configs import table_position
 from simscale.envs.task_terms import (
     SparseSuccessRewardsCfg,
     TaskTerminationsCfg,
@@ -11,11 +12,11 @@ from simscale.envs.task_terms import (
 from simscale.envs.task_terms import check_task_success as check_task_success
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.objects.rigid import rigid_task_object
-from simscale.robot.yam import ROBOT
 
 from .yam_bimanual_env_cfg import BaseEventsCfg, YamBimanualEnvCfg
 
 TASK_NAME = "PutPotOnCooktop-v0"
+_TABLE = table_position()
 
 
 @configclass
@@ -25,14 +26,14 @@ class PutPotOnCooktopSceneCfg(YamBimanualSceneCfg):
     # pot: object to be picked and placed on top of cooktop.
     pot = rigid_task_object(
         "pot", mass=1.3,
-        pos=(ROBOT.table_position[0] + 0.06, ROBOT.table_position[1] + 0.15, ROBOT.table_position[2] + 1.0),
+        pos=(_TABLE[0] + 0.06, _TABLE[1] + 0.15, _TABLE[2] + 1.0),
         rot=(0.0, 0.0, -0.7071067811865476, 0.7071067811865476),
     )
 
     # cooktop: base object that pot is placed on top of.
     cooktop = rigid_task_object(
         "cooktop", mass=5.0,
-        pos=(ROBOT.table_position[0] + 0.055, ROBOT.table_position[1] - 0.3, ROBOT.table_position[2] + 1.0),
+        pos=(_TABLE[0] + 0.055, _TABLE[1] - 0.3, _TABLE[2] + 1.0),
         rot=(0.0, 0.0, -0.7071067811865476, 0.7071067811865476),
     )
 
@@ -62,9 +63,9 @@ class PutPotOnCooktopTerminationsCfg(TaskTerminationsCfg):
     """Termination conditions for the PutPotOnCooktop task."""
 
     # Terminate if either object falls off the table (1 cm margin).
-    pot_below_table = below_table("pot", ROBOT.table_position[2])
+    pot_below_table = below_table("pot", _TABLE[2])
 
-    cooktop_below_table = below_table("cooktop", ROBOT.table_position[2])
+    cooktop_below_table = below_table("cooktop", _TABLE[2])
 
 
 @configclass

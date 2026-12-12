@@ -1,13 +1,17 @@
 # Shared settings. Task and variant settings override these defaults; each
 # layer's selected mode takes precedence within that layer. Call-site overrides apply last.
-# Robot calibration and controller defaults live in robot/yam.yaml.
+# Robot calibration, controller defaults and timing live in robot/<name>.yaml.
+
+# ---- Robot ----------------------------------------------------------
+# Selects configs/robot/<name>.yaml. Other keys under robot: (here, in a task, or in a
+# mode) override that file. The CLI flag --robot overrides the name.
+robot:
+  name: yam
 
 # ---- Simulation / execution -----------------------------------------
-# Control rate = 1 / (dt × decimation). Device and environment count vary by mode.
+# Physics and control rates are robot-owned (simulation: in robot/<name>.yaml).
+# Device and environment count vary by mode.
 sim:
-  dt: 0.00833333333333          # 1/120 s  -> 120 Hz physics
-  decimation: 4                 # 120 Hz / 4 = 30 Hz control
-  render_interval: 4
   enable_scene_query_support: true
   physx:
     min_position_iteration_count: 16
@@ -27,6 +31,20 @@ rendering:
 # simscale/robot/yam/workstation; absolute paths, ~ and environment variables work.
 workstation:
   asset: workstation_table_collision.usda
+  # Table top-surface position + corner extents (world frame).
+  table:
+    position: [0.6505, 0.0, 0.7517]
+    bottom_left: [0.2995, 0.55, 0.7517]
+    top_right: [1.0015, -0.55, 0.7517]
+
+# ---- Per-robot settings ---------------------------------------------
+# robots.<name> merges over this file when robot.name is <name> (tasks may add their own).
+# OpenArm stands where YAM's leader table is, so it uses a workstation variant without
+# the colliders and visuals that its body occupies.
+robots:
+  openarm:
+    workstation:
+      asset: workstation_openarm.usda
 
 # ---- Recording ------------------------------------------------------
 # LeRobot dataset frame trimming.
@@ -35,15 +53,19 @@ recording:
   discard_last_n_frames: 0
 
 # ---- Robot properties (not set here) --------------------------------
-# Controller gains and grasp thresholds are in robot/yam.yaml. Tasks select
+# Controller gains and grasp thresholds are in robot/<name>.yaml. Tasks select
 # grasp targets with grasp_detect: {arm_name: [object, ...]}.
 
 # ---- Domain randomization -------------------------------------------
 # Material and lighting ranges. Enable randomization per mode or with the CLI flag;
 # supply material and HDRI directories through the corresponding CLI options.
 # Tasks can override these ranges and select material categories per object.
+# Each reset draws one look and holds it for the episode, and an export records that draw
+# per episode (meta/dr_draws.jsonl). A positive randomize_interval_steps re-draws every N
+# control steps instead, and the recorded draw is then only the episode's first look.
+# Physics randomization (masses, frictions) is a separate, per-task physics_randomization block.
 domain_randomization:
-  randomize_interval_steps: 30        # re-randomize every N control steps (0 = reset only)
+  randomize_interval_steps: 0         # 0 = one look per episode, drawn at reset
   materials:
     num_variants_per_material: 2      # preloaded texture-transform variants per base material
     include: [all]                    # category folders to draw from ([all] = every category)

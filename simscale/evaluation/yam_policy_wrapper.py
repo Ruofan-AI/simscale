@@ -1,4 +1,8 @@
-"""Prepare YAM observations and execute predicted action chunks per environment."""
+"""Prepare bimanual observations and execute predicted action chunks per environment.
+
+Widths and component names come from the robot's action layout (YAM ``[6, 1, 6, 1]``,
+OpenArm ``[7, 1, 7, 1]``).
+"""
 
 from __future__ import annotations
 
@@ -9,21 +13,15 @@ from typing import Any, Mapping
 
 import torch
 
-_STATE_KEYS = (
-    "left_arm_joint_pos", "left_gripper_state",
-    "right_arm_joint_pos", "right_gripper_state",
-)
-_ACTION_KEYS = ("left_arm", "left_gripper", "right_arm", "right_gripper")
-_ACTION_WIDTHS = (6, 1, 6, 1)
-_ACTION_DIM = sum(_ACTION_WIDTHS)  # Same public layout as YamActionLayout.DIM.
+from simscale.utils.replay import proprioception_terms
 
 
 @dataclass(frozen=True)
 class YamPolicyInputs:
-    """A batch of camera images and measured YAM joints for selected env slots.
+    """A batch of camera images and measured joints for selected env slots.
 
     ``images`` retains the evaluator's uint8 NHWC camera names. ``state`` is
-    [batch, 14] in YAM action order, with the two measured finger positions.
+    [batch, layout.dim] in action order, with the measured gripper positions.
     ``slots`` identifies the original vector-environment rows in this batch.
     ``task_description`` is one instruction shared by the selected environments.
     """
@@ -37,16 +35,19 @@ class YamPolicyInputs:
 
     @classmethod
     def from_observations(
-        cls, observations: Mapping[str, Any], slots: tuple[int, ...] | None = None,
+        cls, observations: Mapping[str, Any], layout, slots: tuple[int, ...] | None = None,
     ) -> YamPolicyInputs:
-        """Select camera images and measured joints from the requested slots."""
+        """Select camera images and measured joints from the requested slots.
+
+        ``layout`` is the robot's :class:`~simscale.robot.manipulator.ActionLayout`.
+        """
         policy = observations["policy"]
         task_description = observations.get("task_description")
         if task_description is not None and not isinstance(task_description, str):
             raise TypeError("task_description must be a string")
-        state = torch.cat(tuple(policy[key] for key in _STATE_KEYS), dim=-1)
-        if state.ndim != 2 or state.shape[1] != _ACTION_DIM:
-            raise ValueError(f"YAM state must be [batch, 14], got {tuple(state.shape)}")
+        state = torch.cat(tuple(policy[key] for key in proprioception_terms(layout)), dim=-1)
+        if state.ndim != 2 or state.shape[1] != layout.dim:
+            raise ValueError(f"State must be [batch, {layout.dim}], got {tuple(state.shape)}")
         if slots is None:
             return cls(
                 images={name: value for name, value in policy.items()
@@ -65,11 +66,12 @@ class YamPolicyInputs:
                    task_description=task_description)
 
 
-def _action_chunks(output: Any, *, batch: int, device: torch.device) -> torch.Tensor:
-    """Accept [batch, horizon, 14] or the four named YAM action components."""
+def _action_chunks(output: Any, *, layout, batch: int, device: torch.device) -> torch.Tensor:
+    """Accept [batch, horizon, layout.dim] or the named action components of ``layout.segments()``."""
     if isinstance(output, Mapping):
         components = []
-        for name, width in zip(_ACTION_KEYS, _ACTION_WIDTHS):
+        for name, start, end in layout.segments():
+            width = end - start
             key = name if name in output else f"action.{name}"
             if key not in output:
                 raise ValueError(f"Missing predicted action component {name}")
@@ -86,23 +88,23 @@ def _action_chunks(output: Any, *, batch: int, device: torch.device) -> torch.Te
         chunks = torch.as_tensor(output, dtype=torch.float32, device=device)
         if chunks.ndim == 2:
             chunks = chunks.unsqueeze(1)
-    if chunks.ndim != 3 or chunks.shape[0] != batch or chunks.shape[2] != _ACTION_DIM:
-        raise ValueError(f"Predicted actions must have shape [{batch}, horizon, 14]")
+    if chunks.ndim != 3 or chunks.shape[0] != batch or chunks.shape[2] != layout.dim:
+        raise ValueError(f"Predicted actions must have shape [{batch}, horizon, {layout.dim}]")
     return chunks
 
 
 class YamActionChunkPolicy:
-    """Execute model-predicted YAM action chunks independently in each env.
+    """Execute model-predicted action chunks independently in each env.
 
     ``model.predict(inputs)`` receives only slots needing a fresh prediction.
-    It returns absolute joint targets as [batch, horizon, 14] or a mapping of
+    It returns absolute joint targets as [batch, horizon, layout.dim] or a mapping of
     left_arm, left_gripper, right_arm, and right_gripper chunks. A single-step
-    policy may return [batch, 14] with ``n_action_steps=1``. The evaluator calls
+    policy may return [batch, layout.dim] with ``n_action_steps=1``. The evaluator calls
     ``on_episode_end(slot)`` after each auto-reset, clearing only that slot.
     """
 
     def __init__(
-        self, model: Any, *, num_envs: int, device: str | torch.device,
+        self, model: Any, *, layout, num_envs: int, device: str | torch.device,
         n_action_steps: int = 1, warmup_steps: int = 0,
         image_history_offsets: tuple[int, ...] = (0,),
         state_history_offsets: tuple[int, ...] = (0,),
@@ -111,6 +113,7 @@ class YamActionChunkPolicy:
 
         Args:
             model: Object with ``predict(YamPolicyInputs)``.
+            layout: The robot's action layout (``env.robot.layout``).
             num_envs: Positive number of parallel environment slots.
             device: Device for returned action tensors.
             n_action_steps: Positive number of predicted actions to execute before
@@ -135,6 +138,7 @@ class YamActionChunkPolicy:
                     or any(a >= b for a, b in zip(offsets, offsets[1:]))):
                 raise ValueError(f"{name} must be increasing non-positive integers ending in zero")
         self.model = model
+        self.layout = layout
         self.num_envs = num_envs
         self.device = torch.device(device)
         self.n_action_steps = n_action_steps
@@ -151,7 +155,7 @@ class YamActionChunkPolicy:
     @torch.no_grad()
     def act(self, observations: Mapping[str, Any]) -> torch.Tensor:
         """Predict new chunks as needed and return one action per environment."""
-        inputs = YamPolicyInputs.from_observations(observations)
+        inputs = YamPolicyInputs.from_observations(observations, self.layout)
         if inputs.state.shape[0] != self.num_envs:
             raise ValueError(f"Expected {self.num_envs} environments, got {inputs.state.shape[0]}")
         if self._reset_slots:
@@ -177,7 +181,7 @@ class YamActionChunkPolicy:
             def frame(offset: int) -> YamPolicyInputs:
                 return self._history[max(0, len(self._history) - 1 + offset)]
 
-            selected = YamPolicyInputs.from_observations(observations, needs)
+            selected = YamPolicyInputs.from_observations(observations, self.layout, needs)
             selected = YamPolicyInputs(
                 images=selected.images, state=selected.state, slots=needs,
                 task_description=selected.task_description,
@@ -195,7 +199,7 @@ class YamActionChunkPolicy:
             )
             predicted = _action_chunks(
                 self.model.predict(selected),
-                batch=len(needs), device=self.device,
+                layout=self.layout, batch=len(needs), device=self.device,
             )
             if predicted.shape[1] < self.n_action_steps:
                 raise ValueError(
@@ -203,7 +207,7 @@ class YamActionChunkPolicy:
                 )
             if self._chunks is None:
                 self._chunks = torch.empty(
-                    (self.num_envs, self.n_action_steps, _ACTION_DIM),
+                    (self.num_envs, self.n_action_steps, self.layout.dim),
                     device=self.device, dtype=torch.float32,
                 )
             self._chunks[list(needs)] = predicted[:, :self.n_action_steps]
@@ -247,7 +251,7 @@ class YamActionChunkPolicy:
 
 
 def create_policy(*, env: Any, assets: Mapping[str, str], config: Mapping[str, Any]) -> YamActionChunkPolicy:
-    """Create a YAM policy wrapper from a model class named in the config.
+    """Create a policy wrapper from a model class named in the config.
 
     ``config['model']`` is ``MODULE:CLASS``. The class is constructed with the
     full config mapping and must expose ``predict(YamPolicyInputs)``.
@@ -261,7 +265,7 @@ def create_policy(*, env: Any, assets: Mapping[str, str], config: Mapping[str, A
     model_class = getattr(importlib.import_module(module_name), class_name)
     model = model_class(config)
     return YamActionChunkPolicy(
-        model, num_envs=env.num_envs, device=env.device,
+        model, layout=env.robot.layout, num_envs=env.num_envs, device=env.device,
         n_action_steps=int(config.get("n_action_steps", 1)),
         warmup_steps=int(config.get("warmup_steps", 0)),
         image_history_offsets=tuple(config.get("image_history_offsets", (0,))),

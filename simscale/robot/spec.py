@@ -1,417 +1,193 @@
 """Typed robot specification loaded from ``configs/robot/<name>.yaml``.
 
-A :class:`RobotSpec` is the single structured source of a robot's hardware facts —
-gripper limits, arm base poses, camera calibration, table geometry, finger topology,
-controller gains, and physics (gravity). It is intentionally **IsaacLab-free** so it can
-be imported anywhere (including before the simulator launches); the IsaacLab
-``ArticulationCfg`` is built from it in :mod:`simscale.robot.yam`.
+A :class:`RobotSpec` parses a robot's YAML into the manipulator table
+(:mod:`simscale.robot.manipulator`): its articulations, its ordered manipulators, the
+action layout derived from them, and its simulation timing. It also exposes the cameras,
+grasp-detection thresholds, finger friction and controller-randomization ranges. It is
+IsaacLab-free, so it can be imported before the simulator launches. Each robot package
+builds the Isaac Lab articulations from it (see :mod:`simscale.robot.registry`).
 
-Use :func:`get_robot` to obtain the spec for a named robot, e.g. ``get_robot("yam")``. Pass
-``overrides=`` to deep-merge a task's ``robot:`` block over the YAML for a per-task spec.
+Use :func:`robot_from_config` with a resolved task config, whose ``robot.name`` selects the
+YAML and whose other ``robot`` keys are deep-merged over it.
 """
 
-import os
 import math
-from copy import deepcopy
+import os
 from pathlib import Path
 
 import yaml
 
 from simscale.configs.loader import deep_merge
 
+from .manipulator import (
+    ActionLayout,
+    ArticulationSpec,
+    FingerSpec,
+    GripperSpec,
+    Manipulator,
+    SimulationSpec,
+)
+
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
-# A finger contact sensor's scene attribute is "<arm_name>_<finger_key>" + this suffix
+# A finger contact sensor's scene attribute is "<manipulator>_<finger_key>" + this suffix
 # (e.g. "left_arm_lf_contact"). The grasp detector keys off the same convention.
 _CONTACT_SENSOR_SUFFIX = "_contact"
+
+
+def _parse_manipulator(name: str, data: dict, articulations: dict) -> Manipulator:
+    if data["articulation"] not in articulations:
+        raise ValueError(f"Manipulator {name} uses unknown articulation {data['articulation']!r}")
+    gripper = data["gripper"]
+    return Manipulator(
+        name=name,
+        side=data["side"],
+        articulation=data["articulation"],
+        arm_joints=tuple(data["arm_joints"]),
+        gripper=GripperSpec(
+            command_joint=gripper["command_joint"],
+            mirror_joints=tuple(gripper.get("mirror_joints") or ()),
+            open=float(gripper["open"]),
+            closed=float(gripper["closed"]),
+        ),
+        eef_body=data["eef_body"],
+        attach_body=data["attach_body"],
+        fingers=tuple(
+            FingerSpec(
+                key=key,
+                path=finger["path"],
+                keypoints=(tuple(tuple(float(v) for v in point) for point in finger["keypoints"])
+                           if finger.get("keypoints") else None),
+            )
+            for key, finger in data["fingers"].items()
+        ),
+        home=tuple(float(v) for v in data["home"]),
+    )
 
 
 class RobotSpec:
     """Structured, read-only view over a robot's ``configs/robot/<name>.yaml``.
 
-    Property accessors return the parsed sub-dicts as-is; the typed accessors below them
-    return calibrated values in the shapes the rest of the codebase expects (tuples for
-    poses, floats for joint positions). ``raw`` is the full parsed document — an escape
-    hatch for fields that do not yet have a dedicated accessor.
+    ``raw`` is the full parsed document. Robot packages read their asset-specific keys
+    (USD files, drive gains) from it; generic code uses the typed accessors.
     """
 
     def __init__(self, name: str, data: dict):
-        """Wrap a parsed robot-calibration document.
-
-        Args:
-            name (str): Robot name (the YAML stem under ``configs/robot/``).
-            data (dict): The parsed ``configs/robot/<name>.yaml`` document.
-        """
         self.name = name
         self.raw = data
-
-    # ---- gripper -------------------------------------------------------
-    @property
-    def gripper(self) -> dict:
-        """Raw gripper block.
-
-        Returns:
-            dict: Finger open/closed joint positions (``left_finger_open_pos`` etc.).
-        """
-        return self.raw["gripper"]
-
-    @property
-    def finger_friction(self) -> float:
-        """Baseline static/dynamic friction for every finger on both arms."""
-        value = float(self.gripper["finger_friction"])
-        if value < 0.0:
-            raise ValueError(
-                f"{self.name} gripper finger_friction must be non-negative, got {value}"
+        self.articulations = {
+            key: ArticulationSpec(
+                name=key,
+                prim_root=value["prim_root"],
+                position=tuple(float(v) for v in value["position"]),
+                quaternion=tuple(float(v) for v in value["quaternion"]),
             )
-        return value
+            for key, value in data["articulations"].items()
+        }
+        self.manipulators = tuple(
+            _parse_manipulator(key, value, self.articulations)
+            for key, value in data["manipulators"].items()
+        )
+        sides = [m.side for m in self.manipulators]
+        if len(set(sides)) != len(sides):
+            raise ValueError(f"{name} manipulators repeat a side: {sides}")
+        sim = data["simulation"]
+        self.simulation = SimulationSpec(
+            physics_dt=float(sim["physics_dt"]),
+            decimation=int(sim["decimation"]),
+            use_newton_actuators=bool(sim.get("use_newton_actuators", False)),
+            enhanced_determinism=bool(sim.get("enhanced_determinism", False)),
+            device=sim.get("device"),
+        )
+        self.action_layout = ActionLayout(self.manipulators)
 
-    @property
-    def gripper_model(self) -> str:
-        """Selected gripper model name.
-
-        The robot YAML defines available models and selects ``yam`` by default.
-        A task can select a configured model with ``robot.gripper.model``.
-        """
-        model = str(self.gripper.get("model", "yam"))
-        if model not in self.gripper.get("models", {}):
-            available = sorted(self.gripper.get("models", {}))
-            raise ValueError(
-                f"Unknown {self.name} gripper model {model!r}; available: {available}"
-            )
-        return model
-
-    @property
-    def gripper_model_config(self) -> dict:
-        """Configuration for :attr:`gripper_model`."""
-        return self.gripper["models"][self.gripper_model]
-
-    def with_gripper_model(self, model: str) -> "RobotSpec":
-        """Return a copy of this specification using ``model`` for its gripper."""
-        available = sorted(self.gripper.get("models", {}))
-        if model not in available:
-            raise ValueError(
-                f"Unknown {self.name} gripper model {model!r}; available: {available}"
-            )
-        data = deepcopy(self.raw)
-        data["gripper"]["model"] = model
-        return RobotSpec(self.name, data)
-
-    @property
-    def gripper_usd_file(self) -> str:
-        """Robot USD filename associated with the selected gripper model."""
-        usd_file = self.gripper_model_config.get("usd_file")
-        if not isinstance(usd_file, str) or not usd_file:
-            raise ValueError(
-                f"Gripper model {self.gripper_model!r} has no non-empty usd_file"
-            )
-        return usd_file
-
-    def finger_open(self, side: str) -> float:
-        """Open joint position of one finger.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            float: The finger's fully-open linear joint position in meters.
-        """
-        return self.raw["gripper"][f"{side}_finger_open_pos"]
-
-    def finger_closed(self, side: str) -> float:
-        """Closed joint position of one finger.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            float: The finger's fully-closed linear joint position in meters.
-        """
-        return self.raw["gripper"][f"{side}_finger_closed_pos"]
-
-    @property
-    def gripper_delta_per_step(self) -> float:
-        """Per-step gripper travel for continuous open/close control.
-
-        Returns:
-            float: One twentieth of the magnitude of the open joint position in meters, so a held button
-                fully opens the gripper over ~20 control steps.
-        """
-        return abs(self.finger_open("left")) / 20
-
-    # ---- arms ----------------------------------------------------------
-    @property
-    def arms(self) -> dict:
-        """Raw per-arm block.
-
-        Returns:
-            dict: Keyed ``"left"``/``"right"``; each has ``position``, ``quaternion``
-                (wxyz), and ``prim_root``.
-        """
-        return self.raw["arms"]
-
+    # ---- manipulators --------------------------------------------------
     @property
     def arm_names(self) -> list:
-        """Runtime arm names, in left-then-right order.
+        """Manipulator names in action order, e.g. ``["left_arm", "right_arm"]``."""
+        return [m.name for m in self.manipulators]
 
-        Returns:
-            list[str]: e.g. ``["left_arm", "right_arm"]`` — one per side in ``arms``.
-        """
-        return [f"{side}_arm" for side in self.raw["arms"]]
+    def manipulator(self, name: str) -> Manipulator:
+        """The manipulator called ``name`` (a key of ``manipulators:``)."""
+        for m in self.manipulators:
+            if m.name == name:
+                return m
+        raise KeyError(f"{self.name} has no manipulator {name!r}; has {self.arm_names}")
 
-    def arm_position(self, side: str) -> tuple:
-        """World base position of one arm.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters, world frame.
-        """
-        return tuple(self.raw["arms"][side]["position"])
-
-    def arm_quaternion(self, side: str) -> tuple:
-        """World base orientation of one arm.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
-        """
-        w, x, y, z = self.raw["arms"][side]["quaternion"]
-        return x, y, z, w
-
-    def arm_prim_root(self, arm_name: str) -> str:
-        """Scene prim-root name for an arm instance.
-
-        Args:
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-
-        Returns:
-            str: The prim under ``{ENV}/`` for that arm (e.g. ``"LeftArm"``), as placed
-                by :class:`~simscale.envs.yam_bimanual_scene.YamBimanualSceneCfg`.
-        """
-        return self.raw["arms"][arm_name.replace("_arm", "")]["prim_root"]
+    def manipulators_of(self, articulation: str) -> list:
+        """Manipulators that live in one articulation, in action order."""
+        return [m for m in self.manipulators if m.articulation == articulation]
 
     # ---- cameras -------------------------------------------------------
     @property
     def cameras(self) -> dict:
-        """Raw cameras block.
-
-        Returns:
-            dict: Per-camera ``position`` / ``quaternion_opengl`` / ``intrinsics``,
-                plus the shared ``intrinsic_resolution``.
-        """
+        """Raw cameras block."""
         return self.raw["cameras"]
 
     @property
     def camera_names(self) -> list:
-        """Camera names, in declaration order.
-
-        Returns:
-            list[str]: The keys under ``cameras:`` excluding ``intrinsic_resolution``.
-        """
+        """Camera names, in declaration order (excluding ``intrinsic_resolution``)."""
         return [k for k in self.raw["cameras"] if k != "intrinsic_resolution"]
 
     def camera_prim_path(self, name: str) -> str:
-        """Scene prim path (mount) of a camera.
-
-        Args:
-            name (str): A camera name from :attr:`camera_names`.
-
-        Returns:
-            str: Its prim path; the parent prim decides world-fixed vs arm-mounted.
-        """
+        """Scene prim path (mount) of a camera; the parent prim decides fixed vs arm-mounted."""
         return self.raw["cameras"][name]["prim_path"]
 
     def camera_lerobot_key(self, name: str) -> str:
-        """LeRobot dataset RGB key for a camera (``observation.images.<key>``).
-
-        Args:
-            name (str): A camera name from :attr:`camera_names`.
-
-        Returns:
-            str: The recorded RGB key suffix (e.g. ``"top_rgb"``).
-        """
+        """LeRobot dataset RGB key for a camera (``observation.images.<key>``)."""
         return self.raw["cameras"][name]["lerobot_key"]
 
     def camera_position(self, name: str) -> tuple:
-        """Position of a camera.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters.
-        """
+        """Position ``(x, y, z)`` of a camera relative to its parent prim, in meters."""
         return tuple(self.raw["cameras"][name]["position"])
 
     def camera_quaternion_opengl(self, name: str) -> tuple:
-        """Orientation of a camera in the OpenGL convention.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
-        """
+        """Orientation of a camera in the OpenGL convention, quaternion ``(x, y, z, w)``."""
         w, x, y, z = self.raw["cameras"][name]["quaternion_opengl"]
         return x, y, z, w
 
     def camera_intrinsics(self, name: str) -> dict:
-        """Pinhole intrinsics of a camera.
-
-        Args:
-            name (str): ``"top"``, ``"left_wrist"``, or ``"right_wrist"``.
-
-        Returns:
-            dict: ``{"fx", "fy", "cx", "cy"}`` in pixels.
-        """
+        """Pinhole intrinsics ``{"fx", "fy", "cx", "cy"}`` of a camera, in pixels."""
         return dict(self.raw["cameras"][name]["intrinsics"])
 
     @property
     def intrinsic_resolution(self) -> tuple:
-        """Resolution the camera intrinsics were calibrated at.
-
-        Returns:
-            tuple[int, int]: ``(width, height)`` in pixels. Decoupled from the render
-                resolution so a render override preserves the field of view.
-        """
+        """``(width, height)`` the camera intrinsics were calibrated at."""
         return tuple(self.raw["cameras"]["intrinsic_resolution"])
 
-    # ---- table ---------------------------------------------------------
+    # ---- fingers / grasp -----------------------------------------------
     @property
-    def table(self) -> dict:
-        """Raw table block.
-
-        Returns:
-            dict: Table top-surface ``position`` and corner extents (world frame).
-        """
-        return self.raw["table"]
-
-    @property
-    def table_position(self) -> tuple:
-        """World position of the table top surface.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters.
-        """
-        return tuple(self.raw["table"]["position"])
-
-    # ---- fingers / grasp geometry --------------------------------------
-    @property
-    def finger_keypoints(self) -> dict:
-        """Finger-pad keypoints per side.
-
-        Returns:
-            dict: ``{"lf": [tip, base1, base2], "rf": [...]}``; each keypoint is a
-                3-list in the finger-link frame, after applying the selected
-                gripper model's geometry override.
-        """
-        return {
-            finger_key: finger["keypoints"]
-            for finger_key, finger in self.fingers.items()
-        }
-
-    @property
-    def fingers(self) -> dict:
-        """Per-finger contact topology and pad geometry.
-
-        Returns:
-            dict: ``{finger_key: {"path", "link", "keypoints"}}`` keyed by finger key
-                (``"lf"``/``"rf"``). ``path`` is the finger link's prim subpath within an
-                arm articulation, ``link`` its last segment (the link name), and
-                ``keypoints`` the ``[tip, base1, base2]`` pad points (3-lists) in the
-                finger-link frame.
-        """
-        keypoint_overrides = self.gripper_model_config.get("finger_keypoints", {})
-        unknown = sorted(set(keypoint_overrides) - set(self.raw["fingers"]))
-        if unknown:
-            raise ValueError(
-                f"Gripper model {self.gripper_model!r} overrides unknown fingers: "
-                f"{unknown}"
-            )
-        return {
-            key: {
-                "path": v["path"],
-                "link": v["path"].split("/")[-1],
-                "sensor_path": v["path"],
-                "keypoints": [
-                    list(point)
-                    for point in keypoint_overrides.get(key, v["keypoints"])
-                ],
-            }
-            for key, v in self.raw["fingers"].items()
-        }
-
-    @property
-    def attach_link(self) -> str:
-        """Arm-relative prim subpath of the end-effector link a grasped object welds to.
-
-        Used by the fixed_joint grasp assist as the joint's arm-side body (the wrist link,
-        e.g. ``"arm/link_6"``). A robot property, read from ``gripper.attach_link``.
-        """
-        return self.raw["gripper"]["attach_link"]
-
-    @property
-    def attach_link_name(self) -> str:
-        """Last path segment of :attr:`attach_link` (the link name, e.g. ``"link_6"``)."""
-        return self.attach_link.split("/")[-1]
+    def finger_friction(self) -> float | None:
+        """Static and dynamic friction applied to every finger body, or None to keep the USD's."""
+        value = self.raw.get("finger_friction")
+        if value is None:
+            return None
+        value = float(value)
+        if value < 0.0:
+            raise ValueError(f"{self.name} finger_friction must be non-negative, got {value}")
+        return value
 
     def contact_sensor_name(self, arm_name: str, finger_key: str) -> str:
-        """Scene attribute name for one finger's contact sensor.
-
-        Args:
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-            finger_key (str): Finger key (``"lf"``/``"rf"``).
-
-        Returns:
-            str: Scene attribute / sensor key, e.g. ``"left_arm_lf_contact"``.
-        """
+        """Scene attribute of one finger's contact sensor, e.g. ``"left_arm_lf_contact"``."""
         return f"{arm_name}_{finger_key}{_CONTACT_SENSOR_SUFFIX}"
 
     def contact_sensor_topology(self) -> dict:
-        """Finger contact-sensor layout for every arm.
-
-        Combines the arm prim roots with the finger topology. Consumed by the contact-sensor
-        setup (``envs/tasks/yam_bimanual_env_cfg.py``) and the grasp detector (``utils/grasp.py``).
-
-        Returns:
-            dict: ``{arm_name: [(sensor_name, prim_subpath), ...]}`` where ``sensor_name``
-                is :meth:`contact_sensor_name` and ``prim_subpath`` is
-                ``"<prim_root>/<finger_path>"`` (e.g. ``"LeftArm/arm/left_finger"``).
-        """
-        fingers = self.fingers
+        """``{manipulator: [(sensor_name, "<prim_root>/<finger path>"), ...]}`` for every finger."""
         return {
-            arm_name: [
-                (self.contact_sensor_name(arm_name, fkey),
-                 f"{self.arm_prim_root(arm_name)}/{finger['sensor_path']}")
-                for fkey, finger in fingers.items()
+            m.name: [
+                (self.contact_sensor_name(m.name, finger.key),
+                 f"{self.articulations[m.articulation].prim_root}/{finger.path}")
+                for finger in m.fingers
             ]
-            for arm_name in self.arm_names
+            for m in self.manipulators
         }
 
-    # ---- grasp detection -----------------------------------------------
     @property
     def grasp_detection(self) -> dict:
-        """Grasp-detection thresholds (a gripper property).
-
-        Returns:
-            dict: ``{normal_force_thresh, check_pad, pad_min_frac, pad_max_frac}`` (any
-                missing key falls back to the detector default).
-        """
+        """Grasp-detection thresholds; a missing key falls back to the detector default."""
         return self.raw.get("grasp", {})
 
     # ---- controller ----------------------------------------------------
-    @property
-    def controller(self) -> dict:
-        """Raw controller block.
-
-        Returns:
-            dict: ``{joint: {"stiffness", "damping"}}``.
-        """
-        return self.raw["controller"]
-
     @property
     def controller_randomization(self) -> dict | None:
         """Validated reset-time arm gain scales, or None when disabled."""
@@ -433,80 +209,31 @@ class RobotSpec:
             ranges[key] = tuple(float(x) for x in value)
         return ranges if config.get("enabled", False) else None
 
-    def controller_gains(self, side: str | None = None) -> dict:
-        """Return resolved PD gains keyed by actuator group.
-
-        ``controller`` supplies shared defaults. For ``side="left"`` or
-        ``"right"``, ``arms.<side>.controller`` overrides individual fields on
-        top of those defaults. Set a side override to null to restore shared
-        gains in a task profile. Omitting side returns only the shared gains.
-        The returned map is independent of this spec and the other arm.
-        """
-        if side is not None and side not in ("left", "right"):
-            raise ValueError(f"Controller side must be 'left' or 'right', got {side!r}")
-        gains = deepcopy(self.controller)
-        if side is not None:
-            override = self.arms[side].get("controller", {})
-            if override is None:
-                override = {}
-            if not isinstance(override, dict):
-                raise ValueError(f"arms.{side}.controller must be a joint-to-gains mapping")
-            unknown = set(override) - set(gains)
-            if unknown:
-                raise ValueError(f"Unknown controller joints for {side}: {sorted(unknown)}")
-            gains = deep_merge(gains, override)
-        obsolete = {"default", "base", "high_pd"}.intersection(gains)
-        if obsolete:
-            raise ValueError(
-                "Named controller presets are no longer supported; set "
-                "robot.controller.<joint>.stiffness/damping directly "
-                f"(obsolete keys: {sorted(obsolete)})"
-            )
-        for joint, values in gains.items():
-            if not isinstance(values, dict) or set(values) != {"stiffness", "damping"}:
-                raise ValueError(f"Controller {joint} must contain stiffness and damping")
-            for field, value in values.items():
-                if (isinstance(value, bool) or not isinstance(value, (int, float))
-                        or not math.isfinite(value) or value < 0):
-                    raise ValueError(f"Controller {joint}.{field} must be finite and non-negative")
-        return gains
-
     # ---- physics -------------------------------------------------------
     @property
     def disable_gravity(self) -> bool:
-        """Whether the arms spawn gravity-compensated (no gravity on the robot bodies).
-
-        A robot property, read from the optional ``physics`` block in
-        ``configs/robot/<name>.yaml``. Defaults to ``True`` (arms gravity-compensated in
-        sim) when unset. The physics scene itself always keeps real gravity; this only
-        toggles it on the robot's rigid bodies.
-
-        Returns:
-            bool: ``True`` to disable gravity on the arm bodies (the default).
-        """
+        """Whether gravity is disabled on the robot bodies (default True). Scene gravity stays on."""
         return self.raw.get("physics", {}).get("disable_gravity", True)
 
 
-def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
+def get_robot(name: str, overrides: dict | None = None) -> RobotSpec:
     """Load the :class:`RobotSpec` for a named robot from ``configs/robot/<name>.yaml``.
 
-    ``overrides`` is an optional nested dict deep-merged over the parsed YAML before the
-    spec is built — the generic channel through which a task can override *any* robot
-    property (e.g. ``{"physics": {"disable_gravity": False}}`` or ``{"controller":
-    {"joint1": {"stiffness": 60.0}}}``). Because every :class:`RobotSpec` accessor reads lazily from
-    the merged document, no per-field wiring is needed: a key present in the YAML is
-    overridable here. Callers that want the robot's own defaults pass ``overrides=None``.
-
-    Args:
-        name (str): Robot name (the YAML stem under ``configs/robot/``).
-        overrides (dict | None): Nested override document deep-merged over the YAML.
-
-    Returns:
-        RobotSpec: The parsed, structured spec (with overrides applied if given).
+    ``overrides`` is deep-merged over the parsed YAML before the spec is built, the generic
+    channel through which a task overrides any robot property.
     """
-    path = os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")
-    with open(path, "r") as f:
+    from .registry import ROBOTS
+
+    if name not in ROBOTS:
+        raise ValueError(f"Unknown robot {name!r}; registered: {sorted(ROBOTS)}")
+    with open(os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml"), "r") as f:
         data = yaml.safe_load(f)
     if overrides:
         data = deep_merge(data, overrides)
     return RobotSpec(name, data)
+
+
+def robot_from_config(config: dict) -> RobotSpec:
+    """Build the robot a resolved task config selects: ``robot.name`` plus its overrides."""
+    selection = dict(config["robot"])
+    return get_robot(selection.pop("name"), overrides=selection or None)

@@ -30,6 +30,29 @@ objects:
       region_size: [0.40, 0.30]
       orientation_range_deg: 5
 
+# ---- Physics randomization -------------------------------------------
+# Drawn at every reset and held for the episode; each episode's draw is recorded under
+# dr_draw/physics in the state HDF5. Off by default: turn it on here, under a mode, or with
+# generate_dataset.py --enable_physics_randomization. mass_scale multiplies the object mass
+# above; friction sets static and dynamic friction on every collision shape. Each range is
+# +-20% around the calibrated value (the object USDs' friction is 0.5).
+physics_randomization:
+  enabled: false
+  objects:
+    pot: {mass_scale: [0.8, 1.2], friction: [0.4, 0.6]}
+    cooktop: {mass_scale: [0.8, 1.2], friction: [0.4, 0.6]}
+
+# OpenArm's shoulders are further from the pot than YAM's arms: move the pot's nominal
+# position 0.10 m toward the robot (design section 5.5). The cooktop stays.
+# Its finger pads keep the USD's friction 0.5 (robot/openarm.yaml); randomization draws around it.
+robots:
+  openarm:
+    objects:
+      pot:
+        position_offset: [-0.10, 0.0, 0.0]
+    physics_randomization:
+      fingers: {friction: [0.4, 0.6]}
+
 # ---- Grasp detection -------------------------------------------------
 # Both arms detect contact with the pot. Thresholds come from robot/yam.yaml.
 grasp_detect:
@@ -61,14 +84,15 @@ modes:
         - {pos_fraction: [0.5, 0.5], rot_fraction: {yaw: 0.5}}
 
 # ---- Stage-success thresholds ---------------------------------------
+# Durations are in seconds and become control steps at the robot's own rate.
 success:
   pick_lift_threshold_m: 0.05              # pot lift above initial resting height
-  pick_required_consecutive_steps: 8
+  pick_required_hold_s: 0.27
   ontop_height_tolerance_m: 0.02           # +/- about expected resting height
   ontop_orientation_tolerance_rad: 0.2     # pot within this of upright
-  ontop_required_consecutive_steps_teleop: 8
-  ontop_required_consecutive_steps_eval: 30
-# Note: XY alignment tolerance is computed at runtime from asset sizes.
+  ontop_required_hold_s_teleop: 0.27
+  ontop_required_hold_s_eval: 1.0
+# Note: the pot centre must lie over the cooktop's top face, from the cooktop asset's bounds.
 
 # ---- MimicGen source-motion signals --------------------------------
 mimic_signals:
@@ -78,12 +102,12 @@ mimic_signals:
   # Detect the first purposeful right-arm approach after the left grasp has
   # latched. The rolling history is re-seeded when that gate opens, so any
   # reset/idle motion before the left grasp cannot trigger this signal.
-  right_motion_started_window_frames: 30   # steps (1 s at 30 Hz)
-  right_motion_started_delta_m: 0.04       # direction-independent right link_6 displacement
+  right_motion_started_window_s: 1.0     # rolling window
+  right_motion_started_delta_m: 0.04       # direction-independent right eef displacement
   # Once the pot is above the cooktop and neither arm is grasping it, retain
   # exactly 1.0 s of the demonstrated cooktop-relative arm retreat before both
   # arms return to their exact final demonstrated joint vectors.
-  post_release_replay_steps: 30             # steps (1.0 s at 30 Hz)
+  post_release_replay_s: 1.0
 
 # Example: task-specific material categories and light range.
 # Uncomment to override the shared domain-randomization settings.
@@ -105,4 +129,4 @@ mimic_signals:
 #     kwargs:
 #       pick_by_two_hands: false
 #     success:
-#       pick_required_consecutive_steps: 4
+#       pick_required_hold_s: 0.13

@@ -40,7 +40,7 @@ include = ["simscale", "simscale.*"]
 [tool.setuptools.package-data]
 simscale = [
     "configs/*.yaml", "configs/**/*.yaml", "robot/**/*.usd", "robot/**/*.usda",
-    "robot/**/*.png", "robot/**/*.json", "robot/**/*.yaml", "robot/**/*.stl",
+    "robot/**/*.png", "robot/**/*.json", "robot/**/*.yaml", "robot/**/*.stl", "robot/**/*.urdf",
     "evaluation/programs/data/*.npz",
 ]
 

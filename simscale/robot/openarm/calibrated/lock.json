@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "scope": "Frozen matched-feedback simulation controller; local posture and payload qualification only.",
+  "files": {
+    "configuration.json": {
+      "sha256": "a1984f4106962bf7b63d81b8c307426926a567aaebdbee1d087ff97e5970b822",
+      "bytes": 2127,
+      "source": "experiments/matched-feedback/configuration.json"
+    },
+    "motor_profile.json": {
+      "sha256": "790c3ebb91533a8d28ba5f144e07ac2df64009cbb2f2b40b22e108c3ec4cad5b",
+      "bytes": 1338,
+      "source": "workflows/openarm-sim2real/motor_profile.json"
+    },
+    "left.json": {
+      "sha256": "088a1391e40fd07b81b6c1db20f0e22d22dd993428a55fbcf48ab3e15483a01b",
+      "bytes": 2081,
+      "source": "experiments/response-calibration/models/left.json"
+    },
+    "right.json": {
+      "sha256": "633eb2f5cc7f63ec0c6a98e9f793b86660c0a5295fd4d11ffa35138fe009fc5f",
+      "bytes": 2076,
+      "source": "experiments/response-calibration/models/right.json"
+    },
+    "left.urdf": {
+      "sha256": "c3c17d102cf5d7adb13b34a55fbd9a3fc2c424722080ad31328f1c638e1f7a4f",
+      "bytes": 13773,
+      "source": "workflows/openarm-sim2real/left-parity/src/openarm_experimental/assets/openarm/openarm_v10_left_anvil_umi_nogopro.urdf"
+    },
+    "right.urdf": {
+      "sha256": "cedea02435ea34ae4c8613769c0401fc68d3c6823f54f49281b9bfdf84307363",
+      "bytes": 15312,
+      "source": "workflows/openarm-sim2real/left-parity/src/openarm_experimental/assets/openarm/openarm_v10_right_anvil_umi_nogopro.urdf"
+    }
+  },
+  "reference_sources": {
+    "experiments/response-calibration/interactive.py": {
+      "sha256": "7fd5c9bab1dee4a84c911f794e81bdb37757f851689b789a5500449de8dcda03",
+      "bytes": 4898
+    },
+    "experiments/response-calibration/model.py": {
+      "sha256": "4ff9d445b339003f6fcfd6840ad25a13bc800d8023a500f6cfa513b916f67dc4",
+      "bytes": 4315
+    },
+    "src/openarm_workbench/feedback.py": {
+      "sha256": "821f5f4097044f370382ed703d907486b4bd358668f7f7273161752c7a3df84c",
+      "bytes": 4477
+    }
+  }
+}

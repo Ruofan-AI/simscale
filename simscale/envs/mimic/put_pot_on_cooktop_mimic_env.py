@@ -1,7 +1,7 @@
 """MimicGen-compatible environment for the PutPotOnCooktop bimanual task.
 
 Both arms cooperatively grasp the pot and place it on top of the cooktop.
-Implements the YAM MimicGen API (via ``YamMimicEnv``) with latched,
+Implements the MimicGen embodiment API (via ``YamMimicEnv``) with latched,
 sequentially-gated subtask termination signals.
 """
 
@@ -49,20 +49,20 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
         mimic_utils.enable_coordinated_forward_start_subtasks()
 
         signals = cfg.task_settings("mimic_signals", required=(
-            "pot_ready_bottom_clearance_m", "right_motion_started_window_frames",
-            "right_motion_started_delta_m", "post_release_replay_steps",
+            "pot_ready_bottom_clearance_m", "right_motion_started_window_s",
+            "right_motion_started_delta_m", "post_release_replay_s",
         ))
         self._pot_ready_bottom_clearance_m = float(signals["pot_ready_bottom_clearance_m"])
-        self._right_motion_window_frames = int(signals["right_motion_started_window_frames"])
+        self._right_motion_window_frames = cfg.control_steps(signals["right_motion_started_window_s"])
         self._right_motion_delta_m = float(signals["right_motion_started_delta_m"])
-        self._post_release_replay_steps = int(signals["post_release_replay_steps"])
+        self._post_release_replay_steps = cfg.control_steps(signals["post_release_replay_s"])
 
         if self._right_motion_window_frames < 2:
-            raise ValueError("right_motion_started_window_frames must be >= 2")
+            raise ValueError("right_motion_started_window_s must span >= 2 control steps")
         if self._right_motion_delta_m <= 0.0:
             raise ValueError("right_motion_started_delta_m must be > 0")
         if self._post_release_replay_steps <= 0:
-            raise ValueError("post_release_replay_steps must be > 0")
+            raise ValueError("post_release_replay_s must be > 0")
 
         # Declared None before super().__init__ so attribute access is safe
         # in any pre-init hook; populated to zero tensors after init.
@@ -110,7 +110,7 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
         print("[INFO] - Subtask signals: left_grasping -> right_motion_started -> "
               "both_grasping -> pot_ready -> above_obj1 -> both_released -> "
               "post_release_replay_done")
-        print("[INFO] - right_motion_started: right link_6 Euclidean displacement "
+        print("[INFO] - right_motion_started: right eef Euclidean displacement "
               f">= {self._right_motion_delta_m:.3f} m over "
               f"{self._right_motion_window_frames} frames, armed after left_grasping")
         print("[INFO] - pot_ready: pot bottom is at least "
@@ -166,7 +166,7 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
 
         Signals:
             left_grasping: left arm contacts pot.
-            right_motion_started: right link_6 moves by the configured Euclidean
+            right_motion_started: right eef moves by the configured Euclidean
                 distance over its rolling window, armed after left_grasping.
             both_grasping: both arms contact pot (requires prev right_motion_started).
             pot_ready: pot bottom is at least the configured clearance above the
@@ -189,9 +189,7 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
 
         self._steps_since_both_released[prev_both_released] += 1
 
-        right_arm = self.scene["right_arm"]
-        right_link6_idx = right_arm.body_names.index("link_6")
-        right_xyz = right_arm.data.body_pos_w.torch[:, right_link6_idx, :3]
+        right_xyz = self.robot.right_arm.eef_pose_w()[:, :3]
         gate_just_opened = prev_left_grasping & ~self._right_motion_gate_was_open
         if gate_just_opened.any():
             self._right_eef_xyz_history[gate_just_opened] = (
@@ -328,7 +326,7 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
 
         # Object-independent joint-space subtasks use a pseudo-object anchored at
         # each environment origin. The Cartesian pose is carried for MimicGen's
-        # bookkeeping, while YamMimicEnv executes the attached six-joint targets.
+        # bookkeeping, while YamMimicEnv executes the attached arm-joint targets.
         origins = (
             self.scene.env_origins
             if isinstance(env_ids, slice)

@@ -16,10 +16,11 @@ class ArmRollout:
     Args:
         sim_cfg: Resolved PhysX simulation configuration without cameras.
         arm_cfg: Articulation configuration for one robot arm.
+        joint_names (Sequence[str]): The six driven arm joints, in manipulator-table order.
         num_envs (int): Maximum number of candidates evaluated in one batch.
     """
 
-    def __init__(self, sim_cfg, arm_cfg, num_envs: int = 13):
+    def __init__(self, sim_cfg, arm_cfg, joint_names, num_envs: int = 13):
         self.num_envs = num_envs
         self.sim = SimulationContext(sim_cfg)
         cfg = InteractiveSceneCfg(num_envs=num_envs, env_spacing=2.5)
@@ -28,7 +29,8 @@ class ArmRollout:
         self.scene = InteractiveScene(cfg)
         self.sim.reset()
         self.arm = self.scene["arm"]
-        self.ids = [self.arm.joint_names.index(f"joint{i}") for i in range(1, 7)]
+        self.joint_names = tuple(joint_names)
+        self.ids = [self.arm.joint_names.index(joint) for joint in self.joint_names]
         self.device = sim_cfg.device
         self.dt = sim_cfg.dt
         self.default_kp = self.arm.data.joint_stiffness.torch[0, self.ids].cpu().numpy().copy()

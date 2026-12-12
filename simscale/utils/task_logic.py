@@ -1,7 +1,8 @@
-"""Task success checks and reward functions for the YAM bimanual tasks."""
+"""Task success checks and reward functions for the bimanual tasks."""
 import torch
 
 from isaaclab.managers import SceneEntityCfg
+from isaaclab.utils.math import quat_apply_inverse
 
 
 def check_pick_success(
@@ -63,18 +64,18 @@ def check_ontop_success(
     cooktop_cfg: SceneEntityCfg,
     pot_height: float,
     cooktop_height: float,
+    cooktop_face_xy: tuple[tuple[float, float], tuple[float, float]],
     height_tolerance: float = 0.02,
     orientation_tolerance: float | None = 0.2,
-    xy_tolerance: float = 0.20,
     check_gripper_release: bool = False,
     gripper_release_mode: str = "both",
     grasp=None
 ) -> torch.Tensor:
     """Check if pot is successfully placed on top of cooktop.
 
-    Success requires: pot XY within xy_tolerance of cooktop; pot Z within
-    height_tolerance of cooktop_center_z + cooktop_height/2 + pot_height/2; and
-    pot upright. Optionally also checks gripper release.
+    Success requires: the pot centre over the cooktop's top face, in the cooktop frame;
+    pot Z within height_tolerance of cooktop_center_z + cooktop_height/2 + pot_height/2;
+    and pot upright. Optionally also checks gripper release.
 
     Args:
         env: Environment instance.
@@ -82,9 +83,10 @@ def check_ontop_success(
         cooktop_cfg: Asset configuration for cooktop (base object).
         pot_height: Full height of pot (m).
         cooktop_height: Full height of cooktop (m).
+        cooktop_face_xy: ``((min_x, min_y), (max_x, max_y))`` of the cooktop's top face in
+            its own frame (m), from the asset's bounds.
         height_tolerance: Max deviation from expected stacking height (m).
         orientation_tolerance: Max angle from vertical (rad). None skips check.
-        xy_tolerance: Max horizontal distance between obj centers (m).
         check_gripper_release: Whether to check gripper release.
         gripper_release_mode: "both", "left_only", or "right_only".
         grasp: grasp handle exposing is_grasping() -- the robot or one of its arms (required when check_gripper_release=True).
@@ -101,8 +103,9 @@ def check_ontop_success(
     cooktop_pos = cooktop.data.root_pos_w.torch
     cooktop_z = cooktop_pos[:, 2]
 
-    xy_distance = torch.norm(pot_pos[:, :2] - cooktop_pos[:, :2], dim=1)
-    xy_aligned = xy_distance < xy_tolerance
+    pot_in_cooktop = quat_apply_inverse(cooktop.data.root_quat_w.torch, pot_pos - cooktop_pos)[:, :2]
+    face_min, face_max = torch.as_tensor(cooktop_face_xy, dtype=pot_pos.dtype, device=pot_pos.device)
+    xy_aligned = ((pot_in_cooktop >= face_min) & (pot_in_cooktop <= face_max)).all(dim=1)
 
     expected_pot_z = cooktop_z + cooktop_height / 2.0 + pot_height / 2.0
     at_ontop_height = torch.abs(pot_z - expected_pot_z) < height_tolerance

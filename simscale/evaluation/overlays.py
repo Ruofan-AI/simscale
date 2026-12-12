@@ -20,6 +20,7 @@ class PlacementCaptureCfg:
     camera_width: int | None = None
     camera_height: int | None = None
     device: str | None = None
+    robot: str | None = None
     camera_renderer: str = field(default_factory=lambda: get_camera_settings().camera_renderer)
     resume: bool = False
 
@@ -42,6 +43,7 @@ def parse_capture_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     ):
         parser.add_argument(f"--{name}", type=int, default=getattr(PlacementCaptureCfg, name))
     parser.add_argument("--resume", action="store_true", help="Keep existing episode images and fill missing ones.")
+    parser.add_argument("--robot", default=None, help="Robot config name (default: the task config's robot).")
     add_simulation_args(parser)
     parser.set_defaults(device=None)
     args = parser.parse_args()
@@ -74,7 +76,7 @@ def capture_placements(
     manifest_fields: dict | None = None,
     pose_names: dict[str, str] | None = None,
 ) -> None:
-    """Capture top-camera PNGs and a manifest for one set of YAM task assets.
+    """Capture top-camera PNGs and a manifest for one set of task assets.
 
     Launch the simulator before calling. Asset keys are scene roles. A role can have
     a different name in the published manifest via ``pose_names``. Each episode uses
@@ -83,7 +85,7 @@ def capture_placements(
     import torch
     from PIL import Image
 
-    from simscale.robot.yam import YamActionLayout
+    from simscale.configs import robot_overrides
     from simscale.utils.task_creation import create_task_environment
 
     image_dir = directory / "top_camera"
@@ -116,6 +118,7 @@ def capture_placements(
         image_downsample_factor=1,
         render_antialiasing_mode="FXAA",
         enable_domain_randomization=False,
+        config_overrides=robot_overrides(cfg.robot),
     )
 
     episodes = []
@@ -126,7 +129,7 @@ def capture_placements(
             seed = cfg.base_seed + index
             env.reset(seed=seed, warm_up=False)
             for step in range(cfg.stabilization_steps):
-                _, _, terminated, truncated, _ = env.step(YamActionLayout.hold_position(env))
+                _, _, terminated, truncated, _ = env.step(env.robot.measured_action())
                 if torch.as_tensor(terminated).any() or torch.as_tensor(truncated).any():
                     raise RuntimeError(f"{task} episode {index} ended at stabilization step {step + 1}.")
             for _ in range(cfg.render_warmup_subframes):
@@ -171,7 +174,7 @@ def run_indexed_pairs(task: str, pairs: list[dict[str, Path]], args: argparse.Na
     import subprocess
     import sys
 
-    from simscale.configs import resolve_device
+    from simscale.configs import resolve_device, robot_overrides
     from simscale.envs.launcher import launch_app
 
     if args.pair_index is None:
@@ -189,7 +192,7 @@ def run_indexed_pairs(task: str, pairs: list[dict[str, Path]], args: argparse.Na
     )
     assets = pairs[args.pair_index]
     directory = args.output_root / "__".join(path.name for path in assets.values())
-    args.device = resolve_device(task, "evaluation", args.device)
+    args.device = resolve_device(task, "evaluation", args.device, robot_overrides(args.robot))
     app = launch_app(args)
     try:
         capture_placements(

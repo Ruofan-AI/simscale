@@ -24,14 +24,16 @@ import time
 from simscale.envs.launcher import add_simulation_args, launch_app
 
 from simscale import ROOT_DIR
-from simscale.configs import parse_asset_args, resolve_assets, resolve_device
+from simscale.configs import parse_asset_args, resolve_assets, resolve_device, robot_overrides
 
-parser = argparse.ArgumentParser(description="Run the Isaac Lab simulation follower for bimanual YAM teleoperation.")
+parser = argparse.ArgumentParser(description="Run the Isaac Lab simulation follower for bimanual teleoperation.")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Task environment to use")
 parser.add_argument("--asset", action="append", default=[], metavar="NAME=PATH",
                     help="Object asset instance dir, e.g. --asset pot=/path/to/pot "
                          "(repeatable, one per object). Overrides objects.<name>.asset in the task YAML.")
 parser.add_argument("--port", type=int, default=11333, help="Port for bimanual RPC server")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot to teleoperate (a configs/robot/<name>.yaml). Default: the task config's robot.")
 
 # Task environment arguments
 parser.add_argument("--demos_per_asset", type=int, default=3,
@@ -55,7 +57,7 @@ add_simulation_args(parser)
 # Resolve the same task-specific device for Kit and the environment.
 parser.set_defaults(device=None)
 args = parser.parse_args()
-args.device = resolve_device(args.task, "teleoperation", args.device)
+args.device = resolve_device(args.task, "teleoperation", args.device, robot_overrides(args.robot))
 simulation_app = launch_app(args)
 
 from simscale.teleoperation import TeleopManagerWrapper, BimanualRPCServer
@@ -88,6 +90,7 @@ def main(resources):
         enable_self_collisions=False,
         enable_gripper_grasp_clamp=args.enable_gripper_clamp,
         enable_grasp_ray_viz=not args.disable_grasp_ray_viz,
+        config_overrides=robot_overrides(args.robot),
     )
 
     resources.callback(task_env.close)
@@ -114,20 +117,7 @@ def main(resources):
         top_viewport, left_wrist_viewport, right_wrist_viewport = (
             setup_real_camera_viewports_from_scene(task_env.scene)
         )
-        print(f"[INFO] Using built-in D405 cameras for viewports")
-
-        # Fall back to virtual cameras if real cameras are unavailable.
-        if (
-            top_viewport is None
-            and left_wrist_viewport is None
-            and right_wrist_viewport is None
-        ):
-            print(f"[WARNING] No real cameras available, falling back to virtual viewports")
-            from simscale.utils.perception import setup_camera_viewports_fallback
-
-            top_viewport, left_wrist_viewport, right_wrist_viewport = (
-                setup_camera_viewports_fallback()
-            )
+        print(f"[INFO] Using the robot's simulated cameras for viewports")
 
     # Isaac Lab stores this Gym ID in the recording's env_args metadata.
     task_env.cfg.env_name = args.task
@@ -157,9 +147,8 @@ def main(resources):
 
     print(f"[INFO] Setup complete. Task environment loaded:")
     print(f"[INFO] - Environment: {task_env.__class__.__name__}")
-    if hasattr(task_env.scene, 'left_arm'):
-        print(f"[INFO] - Left arm: {task_env.scene['left_arm']}")
-        print(f"[INFO] - Right arm: {task_env.scene['right_arm']}")
+    for name in task_env.robot.spec.articulations:
+        print(f"[INFO] - Articulation {name}: {task_env.scene[name]}")
     if hasattr(task_env, 'observation_manager'):
         print(f"[INFO] - Observation manager: {len(task_env.observation_manager.group_obs_term_dim)} terms")
     print(f"[INFO] - Recording: {task_env.recorder_manager is not None}")
@@ -167,7 +156,7 @@ def main(resources):
     print(f"[INFO] Simulation dt: {task_env.physics_dt}")
     print(f"[INFO] Environment step dt: {task_env.step_dt}")
     print(f"[INFO] Bimanual follower running:")
-    print(f"[INFO] - Bimanual RPC server on port {args.port} (num_dofs=14)")
+    print(f"[INFO] - Bimanual RPC server on port {args.port} (num_dofs={rpc_server.layout.dim})")
     print(
         f"[INFO] - Data collection: "
         f"{args.data_output_dir}/{args.data_output_filename}"
@@ -184,15 +173,12 @@ def main(resources):
             continue
 
         # Attach measured arm positions and wall time to the step's info dictionary.
-        left_action = rpc_server.get_left_joint_pos()
-        right_action = rpc_server.get_right_joint_pos()
-
         metadata = {
             "timestamp": time.time(),
             "physics_dt": float(task_env.physics_dt),
             "step_dt": float(task_env.step_dt),
-            "left_arm_joints": left_action.tolist(),
-            "right_arm_joints": right_action.tolist()
+            **{f"{name}_joints": rpc_server.get_joint_pos(name).tolist()
+               for name in rpc_server.layout.names},
         }
 
         obs_dict, reward, terminated, truncated, info = rpc_server.step_with_commands(metadata)

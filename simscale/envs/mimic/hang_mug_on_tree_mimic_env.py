@@ -20,12 +20,16 @@ import simscale.utils.mimic_patches as mimic_utils
 from simscale.envs.mimic.yam_mimic_env import YamMimicEnv
 
 from simscale.envs.tasks.hang_mug_on_tree_manager import HangMugOnTreeManager
+from simscale.configs import table_position
 from simscale.envs.tasks.yam_bimanual_env import make_mimic_env
-from simscale.robot.yam import ROBOT
 from .hang_mug_on_tree_mimic_env_cfg import HangMugOnTreeMimicEnvCfg
 
 
 MIMIC_TASK_ID = "HangMugOnTree-Mimic-v0"
+
+# right_motion_started also requires this right arm joint (an index into the manipulator's
+# arm-joint table, the shoulder lift on YAM) to increase over the window.
+_RIGHT_TREE_LIFT_JOINT = 1
 
 
 def make_hang_mug_on_tree_mimic_env(**kwargs):
@@ -102,14 +106,14 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         self._subtask_latch_post_hang_gate_done = None
         self._steps_since_mug_hung = None
 
-        # Each motion detector owns a rolling link_6 history and a gate-open latch.
+        # Each motion detector owns a rolling eef history and a gate-open latch.
         # Histories are seeded when the preceding phase first completes, preventing
         # motion from an earlier phase from leaking into a later signal.
         self._right_handover_xyz_history = None
         self._right_retreat_xyz_history = None
         self._left_tree_xyz_history = None
         self._right_tree_xyz_history = None
-        self._right_tree_joint2_history = None
+        self._right_tree_lift_joint_history = None
         self._right_handover_gate_was_open = None
         self._right_retreat_gate_was_open = None
         self._left_tree_gate_was_open = None
@@ -117,6 +121,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
 
         super().__init__(cfg, **kwargs)
 
+        self._mug_hung_min_z = table_position()[2] + self.mug_height / 2.0 + 0.05
         self._subtask_latch_left_grasping = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._subtask_latch_mug_transported = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._subtask_latch_right_handover_motion_started = torch.zeros(
@@ -165,7 +170,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
             self.num_envs, self._right_motion_window_frames, 3,
             device=self.device, dtype=torch.float32,
         )
-        self._right_tree_joint2_history = torch.zeros(
+        self._right_tree_lift_joint_history = torch.zeros(
             self.num_envs, self._right_motion_window_frames,
             device=self.device, dtype=torch.float32,
         )
@@ -181,17 +186,17 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
               "right_rest_gate_done -> right_motion_started -> "
               "left_tree_approach_gate_done -> mug_hung -> post_hang_arm_away_done -> "
               "post_hang_gate_done")
-        print(f"[INFO] - right_handover_motion_started: right link_6 Euclidean displacement "
+        print(f"[INFO] - right_handover_motion_started: right eef Euclidean displacement "
               f">= {self._right_handover_delta_m:.3f} m over "
               f"{self._right_handover_window_frames} frames, armed after mug_transported")
-        print(f"[INFO] - right_retreat_started: right link_6 Euclidean displacement "
+        print(f"[INFO] - right_retreat_started: right eef Euclidean displacement "
               f">= {self._right_retreat_delta_m:.3f} m over "
               f"{self._right_retreat_window_frames} frames, armed after handover_done")
-        print(f"[INFO] - left_tree_motion_started: left link_6 Euclidean displacement "
+        print(f"[INFO] - left_tree_motion_started: left eef Euclidean displacement "
               f">= {self._left_tree_delta_m:.3f} m over "
               f"{self._left_tree_window_frames} frames, armed after right_retreat_started")
-        print(f"[INFO] - right_motion_started: right link_6 forward (+X) displacement "
-              f">= {self._right_motion_delta_m:.3f} m and positive joint2 delta over "
+        print(f"[INFO] - right_motion_started: right eef forward (+X) displacement "
+              f">= {self._right_motion_delta_m:.3f} m and positive shoulder-lift joint delta over "
               f"{self._right_motion_window_frames} frames, armed after left_tree_motion_started")
 
     def reset_subtask_latch_states(self, env_ids: Sequence[int] | None = None):
@@ -220,7 +225,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
             self._right_retreat_xyz_history.fill_(0)
             self._left_tree_xyz_history.fill_(0)
             self._right_tree_xyz_history.fill_(0)
-            self._right_tree_joint2_history.fill_(0)
+            self._right_tree_lift_joint_history.fill_(0)
             self._right_handover_gate_was_open.fill_(False)
             self._right_retreat_gate_was_open.fill_(False)
             self._left_tree_gate_was_open.fill_(False)
@@ -246,7 +251,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
             self._right_retreat_xyz_history[env_ids] = 0
             self._left_tree_xyz_history[env_ids] = 0
             self._right_tree_xyz_history[env_ids] = 0
-            self._right_tree_joint2_history[env_ids] = 0
+            self._right_tree_lift_joint_history[env_ids] = 0
             self._right_handover_gate_was_open[env_ids] = False
             self._right_retreat_gate_was_open[env_ids] = False
             self._left_tree_gate_was_open[env_ids] = False
@@ -261,7 +266,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         """Return latched signals for the explicit sequential source protocol.
 
         Each motion detector is armed only after the preceding phase latched and
-        compares link_6 displacement over its own rolling window. This makes the
+        compares eef displacement over its own rolling window. This makes the
         source frames used as exact joint targets unambiguous and prevents motion
         from an earlier phase from triggering a later signal.
         """
@@ -281,12 +286,8 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
 
         self._steps_since_mug_hung[prev_mug_hung] += 1
 
-        left_arm = self.scene["left_arm"]
-        right_arm = self.scene["right_arm"]
-        left_link6_idx = left_arm.body_names.index("link_6")
-        right_link6_idx = right_arm.body_names.index("link_6")
-        left_xyz = left_arm.data.body_pos_w.torch[:, left_link6_idx, :3]
-        right_xyz = right_arm.data.body_pos_w.torch[:, right_link6_idx, :3]
+        left_xyz = self.robot.left_arm.eef_pose_w()[:, :3]
+        right_xyz = self.robot.right_arm.eef_pose_w()[:, :3]
 
         right_handover_gate_just_opened = (
             prev_mug_transported & ~self._right_handover_gate_was_open
@@ -318,19 +319,18 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         right_tree_delta = self._update_xyz_motion_history(
             self._right_tree_xyz_history, right_xyz, right_tree_gate_just_opened
         )
-        joint2_idx = right_arm.joint_names.index("joint2")
-        right_joint2 = right_arm.data.joint_pos.torch[:, joint2_idx]
+        right_lift_joint = self.robot.right_arm.arm_joint_pos()[:, _RIGHT_TREE_LIFT_JOINT]
         if right_tree_gate_just_opened.any():
-            self._right_tree_joint2_history[right_tree_gate_just_opened] = (
-                right_joint2[right_tree_gate_just_opened]
+            self._right_tree_lift_joint_history[right_tree_gate_just_opened] = (
+                right_lift_joint[right_tree_gate_just_opened]
                 .unsqueeze(1)
                 .expand(-1, self._right_motion_window_frames)
             )
-        oldest_right_joint2 = self._right_tree_joint2_history[:, 0].clone()
-        self._right_tree_joint2_history[:, :-1] = (
-            self._right_tree_joint2_history[:, 1:].clone()
+        oldest_right_lift_joint = self._right_tree_lift_joint_history[:, 0].clone()
+        self._right_tree_lift_joint_history[:, :-1] = (
+            self._right_tree_lift_joint_history[:, 1:].clone()
         )
-        self._right_tree_joint2_history[:, -1] = right_joint2
+        self._right_tree_lift_joint_history[:, -1] = right_lift_joint
         self._right_tree_gate_was_open |= prev_left_tree_motion_started
 
         left_grasping_raw, right_grasping_raw = self.robot.is_grasping(
@@ -353,7 +353,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         )
         right_motion_started_raw = (
             (right_tree_delta[:, 0] >= self._right_motion_delta_m)
-            & ((right_joint2 - oldest_right_joint2) > 0.0)
+            & ((right_lift_joint - oldest_right_lift_joint) > 0.0)
         )
         mug_hung_raw = self._check_mug_hung_raw()
 
@@ -490,7 +490,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
     def _check_handover_done_raw(self) -> torch.Tensor:
         """Return True when the handover is complete and the left EEF has cleared the mug.
 
-        Extends left_released by requiring left ``link_6`` to be > 16 cm from the mug, ensuring the
+        Extends left_released by requiring the left eef to be > 16 cm from the mug, ensuring the
         left arm's retraction stays inside the handover subtask (L3) rather than leaking into L4.
 
         Returns:
@@ -505,9 +505,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         mug_z = mug_pos[:, 2]
         elevated = (mug_z - self.mug_init_z) > 0.05
 
-        left_arm = self.scene["left_arm"]
-        left_eef_idx = self._get_eef_body_idx(left_arm)
-        left_eef_pos = left_arm.data.body_pos_w.torch[:, left_eef_idx, :]
+        left_eef_pos = self.robot.left_arm.eef_pose_w()[:, :3]
         left_eef_dist = torch.norm(left_eef_pos - mug_pos, dim=-1)
         left_clear = left_eef_dist > 0.16
 
@@ -530,9 +528,7 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
         xy_dist = torch.norm(mug_pos[:, :2] - tree_pos[:, :2], dim=-1)
         xy_aligned = xy_dist < self.hang_xy_tolerance
 
-        from simscale.robot.yam import ROBOT
-        min_z = ROBOT.table_position[2] + self.mug_height / 2.0 + 0.05
-        elevated = mug_pos[:, 2] > min_z
+        elevated = mug_pos[:, 2] > self._mug_hung_min_z
 
         _, right_grasping = self.robot.is_grasping(
             normal_force_thresh=0.1, env_ids=None,

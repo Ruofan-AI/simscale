@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from multiprocessing.connection import Connection
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -134,7 +135,14 @@ class PhysxOvrtxRenderer(BaseRenderer):
                 raise TimeoutError(f"OVRTX did not finish the camera request within {timeout_s:g} seconds.")
             ok, result = self._connection.recv()
         except (BrokenPipeError, EOFError, ConnectionResetError) as exc:
-            raise RuntimeError(f"OVRTX worker exited during {command[0]} (status {self._process.poll()}).") from exc
+            try:
+                status = self._process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                status = None
+            logs = Path(find_spec("ovrtx").origin).parent / "bin"
+            raise RuntimeError(
+                f"OVRTX worker exited during {command[0]} (status {status}). Native crash logs are in {logs}."
+            ) from exc
         if not ok:
             raise RuntimeError(f"OVRTX {command[0]} failed:\n{result}")
         return result

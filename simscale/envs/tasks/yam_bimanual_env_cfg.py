@@ -1,88 +1,79 @@
-"""YAM bimanual task-environment configuration.
+"""Bimanual task-environment configuration.
 
-Defines the YAM action, observation, and event specifications and ``YamBimanualEnvCfg``,
-which carries the simulation/physics defaults, the YAM scene, and the per-mode configuration
-helpers (teleoperation, replay, data generation, policy evaluation) used by every YAM task.
-The robot-agnostic helpers (object/domain randomization, pose schedule) come from
-:class:`~simscale.envs.manipulation_env_cfg.ManipulationEnvCfg`.
+Defines ``YamBimanualEnvCfg``, which carries the simulation/physics defaults, the workstation
+scene, and the per-mode configuration helpers (teleoperation, replay, data generation, policy
+evaluation) used by every task. The robot-dependent parts (articulations, timing, actions,
+proprioception, robot events) are generated from the selected :class:`RobotSpec` by
+:meth:`YamBimanualEnvCfg.configure_robot`. The robot-agnostic helpers (object/domain
+randomization, pose schedule) come from :class:`~simscale.envs.manipulation_env_cfg.ManipulationEnvCfg`.
 """
 
 from dataclasses import MISSING
 from typing import Optional, List
 
 import os
+import re
 import isaaclab.sim as sim_utils
 from isaaclab_physx.physics import PhysxCfg
 from isaaclab_visualizers.kit import KitVisualizerCfg
 import isaaclab.envs.mdp as mdp
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg
-from isaaclab.managers import EventTermCfg, ActionTermCfg, ObservationGroupCfg, ObservationTermCfg, SceneEntityCfg
+from isaaclab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg, SceneEntityCfg
 from isaaclab.utils import configclass
 from isaaclab.managers import DatasetExportMode
 
+from simscale.configs import table_position
+from simscale.envs.actions import HeldJointPositionActionCfg
 from simscale.envs.manipulation_env_cfg import ManipulationEnvCfg
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.domain_randomization import DomainRandomizationCfg
-from simscale.robot.yam import ROBOT
 from simscale.utils.assets import OBJ_Z_OFFSET, find_contact_body_link, get_asset_usd_path, load_asset_size
-from simscale.utils.perception import extract_background_mask, get_arm_joint_pos, get_gripper_continuous_state
+from simscale.utils.perception import extract_background_mask, joint_positions
 from simscale.configs.schema import validate_observation_modalities
-from simscale.utils.physics_events import set_rigid_body_friction
+from simscale.utils.physics_events import randomize_rigid_body_friction, set_rigid_body_friction
+from simscale.utils.recorders import PhysicsDrawRecorderCfg
 
-_FINGER_BODY_NAMES = [finger["link"] for finger in ROBOT.fingers.values()]
 
+def _arm_drive_gains_are_zero(articulation_cfg, arm_joints) -> bool:
+    """Whether every actuator driving ``arm_joints`` has zero stiffness and damping."""
+    arm = [cfg for cfg in articulation_cfg.actuators.values()
+           if any(re.fullmatch(expr, joint) for expr in cfg.joint_names_expr for joint in arm_joints)]
+    return bool(arm) and all(not cfg.stiffness and not cfg.damping for cfg in arm)
 
 
 @configclass
 class ActionsCfg:
-    """Action specifications for the MDP."""
+    """Action terms, generated per manipulator by ``YamBimanualEnvCfg.configure_robot``.
 
-    left_arm_action: ActionTermCfg = mdp.JointPositionActionCfg(
-        asset_name="left_arm",
-        joint_names=["joint[1-6]"],
-        scale=1.0,
-        use_default_offset=False,
-    )
+    Each manipulator adds ``<name>_action`` (its arm joints) and ``<side>_gripper_action``
+    (its gripper command joint), in table order, so the action vector follows the robot's
+    :class:`~simscale.robot.manipulator.ActionLayout`. Mirror joints are driven in
+    ``YamBimanualEnv.step``.
+    """
 
-    # Controls left_finger only; right_finger is mirrored in YamBimanualEnv.step().
-    left_gripper_action: ActionTermCfg = mdp.JointPositionActionCfg(
-        asset_name="left_arm",
-        joint_names=["left_finger"],
-        scale=1.0,
-        use_default_offset=False,
-    )
 
-    right_arm_action: ActionTermCfg = mdp.JointPositionActionCfg(
-        asset_name="right_arm",
-        joint_names=["joint[1-6]"],
-        scale=1.0,
-        use_default_offset=False,
-    )
-
-    # Controls left_finger only; right_finger is mirrored in YamBimanualEnv.step().
-    right_gripper_action: ActionTermCfg = mdp.JointPositionActionCfg(
-        asset_name="right_arm",
-        joint_names=["left_finger"],
-        scale=1.0,
-        use_default_offset=False,
-    )
+def _proprioception_terms(spec) -> dict:
+    """``<name>_joint_pos`` and ``<side>_gripper_state`` per manipulator, read by joint name."""
+    terms = {}
+    for m in spec.manipulators:
+        terms[f"{m.name}_joint_pos"] = ObservationTermCfg(func=joint_positions, params={
+            "asset_cfg": SceneEntityCfg(m.articulation, joint_names=list(m.arm_joints), preserve_order=True)})
+        terms[f"{m.side}_gripper_state"] = ObservationTermCfg(func=joint_positions, params={
+            "asset_cfg": SceneEntityCfg(m.articulation, joint_names=[m.gripper.command_joint])})
+    return terms
 
 
 @configclass
 class ObservationsCfg:
-    """Observation specifications for the MDP."""
+    """Observation specifications for the MDP. Proprioception is added per robot."""
 
     policy: ObservationGroupCfg = ObservationGroupCfg()
 
     def __post_init__(self):
-        """Populate the default policy observation group with proprioceptive terms."""
+        """Configure the policy group; ``configure_robot`` adds its proprioceptive terms."""
         self.policy.enable_corruption = False
         self.policy.concatenate_terms = False
-        self.policy.left_arm_joint_pos = ObservationTermCfg(func=get_arm_joint_pos, params={"asset_cfg": SceneEntityCfg("left_arm")})
-        self.policy.right_arm_joint_pos = ObservationTermCfg(func=get_arm_joint_pos, params={"asset_cfg": SceneEntityCfg("right_arm")})
-        self.policy.left_gripper_state = ObservationTermCfg(func=get_gripper_continuous_state, params={"asset_cfg": SceneEntityCfg("left_arm")})
-        self.policy.right_gripper_state = ObservationTermCfg(func=get_gripper_continuous_state, params={"asset_cfg": SceneEntityCfg("right_arm")})
 
     def add_recording_group(self):
         """Add a recording observation group for video capture when recording is enabled."""
@@ -95,55 +86,9 @@ class ObservationsCfg:
 
 @configclass
 class BaseEventsCfg:
-    """Shared robot-material startup events and reset events."""
-
-    startup_left_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("left_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    startup_right_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("right_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    reset_left_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="reset",
-        params={
-            "asset_cfg": SceneEntityCfg("left_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
-
-    reset_right_arm_finger_friction = EventTermCfg(
-        func=set_rigid_body_friction,
-        mode="reset",
-        params={
-            "asset_cfg": SceneEntityCfg("right_arm"),
-            "body_names": _FINGER_BODY_NAMES,
-            "static_friction": ROBOT.finger_friction,
-            "dynamic_friction": ROBOT.finger_friction,
-            "verbose": False,
-        },
-    )
+    """Shared reset events. ``configure_robot`` adds the per-manipulator robot events:
+    ``reset_robot_arms_<side>`` (arm-joint offsets), finger friction at startup and reset,
+    and optional controller-gain randomization."""
 
     # reset_joint_targets=True prevents the robot from resuming motion toward stale
     # joint targets after a reset.
@@ -151,26 +96,6 @@ class BaseEventsCfg:
         func=mdp.reset_scene_to_default,
         mode="reset",
         params={"reset_joint_targets": True}
-    )
-
-    reset_robot_arms_left = EventTermCfg(
-        func=mdp.reset_joints_by_offset,
-        mode="reset",
-        params={
-            "position_range": (0.0, 0.0),
-            "velocity_range": (0.0, 0.0),
-            "asset_cfg": SceneEntityCfg("left_arm"),
-        },
-    )
-
-    reset_robot_arms_right = EventTermCfg(
-        func=mdp.reset_joints_by_offset,
-        mode="reset",
-        params={
-            "position_range": (0.0, 0.0),
-            "velocity_range": (0.0, 0.0),
-            "asset_cfg": SceneEntityCfg("right_arm"),
-        },
     )
 
 
@@ -183,17 +108,15 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
     adjust observations, terminations, and domain randomization in place.
     """
 
-    decimation = 4  # Control frequency = 120 Hz / 4 = 30 Hz
+    # Physics dt, decimation and render interval are robot-owned: configure_robot sets them.
+    decimation: int = MISSING
     # A partial MimicGen reset must refresh RGB before its first recorded action.
     num_rerenders_on_reset = 2
     episode_length_s = 180.0  # Default 3-minute timeout for time_out termination
 
     sim: sim_utils.SimulationCfg = sim_utils.SimulationCfg(
-        dt=1/120.0,
-        render_interval=4,
         enable_scene_query_support=True,
         device="cpu",
-        use_newton_actuators=False,
         physics=PhysxCfg(
             min_position_iteration_count=16,
             min_velocity_iteration_count=1,
@@ -243,6 +166,103 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         if is_runtime_joint_grasp_assist(self.grasp_assist):
             self.scene.replicate_physics = False
 
+    def configure_robot(self, spec, *, renderer_cfg=None) -> None:
+        """Make this config the given robot's: timing, articulations, actions, observations, events.
+
+        Everything robot-dependent is generated from the manipulator table, so no task
+        or base config names a joint, body or articulation. Call it once, before contact
+        sensors and mode configuration (both read the timing set here).
+
+        Args:
+            spec (RobotSpec): The task-resolved robot spec.
+            renderer_cfg: Renderer configuration for the robot's cameras.
+        """
+        self._robot_spec = spec
+        timing = spec.simulation
+        self.sim.dt = timing.physics_dt
+        self.decimation = timing.decimation
+        self.sim.render_interval = timing.decimation
+        self.sim.use_newton_actuators = timing.use_newton_actuators
+        self.sim.physics.enable_enhanced_determinism = timing.enhanced_determinism
+        if timing.device is not None:
+            self.sim.device = timing.device
+
+        self.scene.build_from_spec(spec, renderer_cfg=renderer_cfg)
+        for name, term in _proprioception_terms(spec).items():
+            setattr(self.observations.policy, name, term)
+
+        for m in spec.manipulators:
+            setattr(self.actions, f"{m.name}_action", HeldJointPositionActionCfg(
+                asset_name=m.articulation, joint_names=list(m.arm_joints), preserve_order=True,
+                scale=1.0, use_default_offset=False))
+            setattr(self.actions, f"{m.side}_gripper_action", HeldJointPositionActionCfg(
+                asset_name=m.articulation, joint_names=[m.gripper.command_joint], preserve_order=True,
+                scale=1.0, use_default_offset=False))
+
+            arm_joints = SceneEntityCfg(m.articulation, joint_names=list(m.arm_joints), preserve_order=True)
+            setattr(self.events, f"reset_robot_arms_{m.side}", EventTermCfg(
+                func=mdp.reset_joints_by_offset, mode="reset",
+                params={"position_range": (0.0, 0.0), "velocity_range": (0.0, 0.0), "asset_cfg": arm_joints}))
+
+            if spec.finger_friction is not None:
+                for event_mode in ("startup", "reset"):
+                    setattr(self.events, f"{event_mode}_{m.name}_finger_friction", EventTermCfg(
+                        func=set_rigid_body_friction, mode=event_mode,
+                        params={"asset_cfg": SceneEntityCfg(m.articulation),
+                                "body_names": [finger.body for finger in m.fingers],
+                                "static_friction": spec.finger_friction,
+                                "dynamic_friction": spec.finger_friction,
+                                "verbose": False}))
+
+            gains = spec.controller_randomization
+            if gains is not None and _arm_drive_gains_are_zero(getattr(self.scene, m.articulation), m.arm_joints):
+                # randomize_actuator_gains scales the actuator's stiffness and damping. An explicit
+                # motor law (OpenArm's calibrated actuator) has none: zero stays zero, a no-op.
+                raise ValueError(f"robot {spec.name}: controller_randomization cannot reach {m.name}, "
+                                 "whose arm actuator has zero drive gains (an explicit motor law)")
+            setattr(self.events, f"reset_{m.name}_controller_gains", None if gains is None else EventTermCfg(
+                func=mdp.randomize_actuator_gains, mode="reset",
+                params={"asset_cfg": arm_joints,
+                        "stiffness_distribution_params": gains["kp_scale"],
+                        "damping_distribution_params": gains["kd_scale"],
+                        "operation": "scale", "distribution": "uniform"}))
+
+    def configure_physics_randomization(self, section: dict) -> None:
+        """Draw object masses and frictions and finger-pad friction at every reset, and record them.
+
+        Call after ``configure_robot`` and the mode configuration. Each property in the
+        resolved ``physics_randomization`` section gets a reset event, so the draw holds for
+        the episode; the recorder writes what PhysX holds after the reset (see
+        :mod:`simscale.domain_randomization.draw`).
+
+        Args:
+            section (dict): The resolved ``physics_randomization`` config, ``enabled`` true.
+        """
+        finger_friction = (section.get("fingers") or {}).get("friction")
+        objects = {name: spec for name, spec in (section.get("objects") or {}).items()
+                   if spec.get("mass_scale") or spec.get("friction")}
+        if not objects and not finger_friction:
+            raise ValueError("physics_randomization is enabled but configures no range")
+        self._physics_randomization = section
+        for name, spec in objects.items():
+            if spec.get("mass_scale"):
+                setattr(self.events, f"randomize_{name}_mass", EventTermCfg(
+                    func=mdp.randomize_rigid_body_mass, mode="reset",
+                    params={"asset_cfg": SceneEntityCfg(name), "mass_distribution_params": tuple(spec["mass_scale"]),
+                            "operation": "scale", "distribution": "uniform", "recompute_inertia": True}))
+            if spec.get("friction"):
+                setattr(self.events, f"randomize_{name}_friction", EventTermCfg(
+                    func=randomize_rigid_body_friction, mode="reset",
+                    params={"asset_cfg": SceneEntityCfg(name), "friction_range": tuple(spec["friction"])}))
+        if finger_friction:
+            for m in self._robot_spec.manipulators:
+                setattr(self.events, f"randomize_{m.name}_finger_friction", EventTermCfg(
+                    func=randomize_rigid_body_friction, mode="reset",
+                    params={"asset_cfg": SceneEntityCfg(m.articulation), "friction_range": tuple(finger_friction),
+                            "body_names": [finger.body for finger in m.fingers]}))
+        if self.recorders is not None:
+            self.recorders.record_post_reset_physics_draw = PhysicsDrawRecorderCfg()
+
     def disable_camera_rendering(self) -> None:
         """Replace render-producing sensors with bare USD camera prims.
 
@@ -250,8 +270,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         created or read back during ``env.step``. Teleoperation and HDF5-only MimicGen
         use this fast path because neither records camera observations.
         """
-        robot_spec = getattr(self, "_robot_spec", ROBOT)
-        for cam_name in (f"{name}_camera" for name in robot_spec.camera_names):
+        for cam_name in (f"{name}_camera" for name in self._robot_spec.camera_names):
             cam_cfg = getattr(self.scene, cam_name, None)
             if cam_cfg is not None and hasattr(cam_cfg, "offset"):
                 setattr(self.scene, cam_name, AssetBaseCfg(
@@ -464,7 +483,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             print(f"  - Lighting randomization: {hdris_path is not None}")
             print(f"  - Use unseen materials: {use_unseen_materials}")
 
-    def configure_contact_sensors(self, detect_map: dict, robot_spec=None):
+    def configure_contact_sensors(self, detect_map: dict):
         """Add finger contact sensors for grasp detection, per arm.
 
         Only the arms named in ``detect_map`` get their two finger sensors, each filtered to
@@ -473,13 +492,10 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         ``detect_map`` is empty (grasp detection disabled).
 
         Args:
-            detect_map (dict): Per-arm grasp targets, ``{arm_name: [object_name, ...]}``
-                (arm_name is "left_arm"/"right_arm").
+            detect_map (dict): Per-arm grasp targets, ``{manipulator: [object_name, ...]}``.
                 E.g. ``{"left_arm": ["obj_0"], "right_arm": ["obj_1"]}``.
-            robot_spec (RobotSpec | None): Task-resolved robot/gripper geometry.
-                ``None`` retains the global YAM default.
         """
-        robot_spec = robot_spec or ROBOT
+        robot_spec = self._robot_spec
         detect_map = {arm: list(objs) for arm, objs in (detect_map or {}).items()
                       if objs and arm in robot_spec.arm_names}
         if not detect_map:
@@ -488,9 +504,9 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         # Per-arm finger contact-sensor layout (sensor attr, prim subpath), a robot property.
         topology = robot_spec.contact_sensor_topology()
 
-        from isaaclab_physx.sensors.contact_sensor import ContactSensor, ContactSensorCfg
+        from isaaclab_physx.sensors.contact_sensor import ContactSensorCfg
 
-        contact_sensor_class = ContactSensor
+        from simscale.envs.contact_sensor import ReplayedContactSensor
 
         # Filtered contact reporting (force_matrix_w / contact_pos_w between a finger and the
         # target object) requires the PhysX contact-reporter API on the OBJECT as well, not just
@@ -516,8 +532,14 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         # decomposed collision bodies. Force-only sensors use the smaller buffer.
         max_contact_data_count_per_prim = 256 if track_contact_points else 64
         #
-        contact_update_period = self.sim.dt * self.decimation
-        contact_history_length = 1
+        # By default the sensors sample the last physics step of each control step. With
+        # grasp.average_substeps they record every physics step, and the detector averages
+        # the force over the control step: a chattering pad contact (on and off between
+        # 1 kHz substeps) is then read by its mean, not by whichever substep comes last.
+        if robot_spec.grasp_detection.get("average_substeps", False):
+            contact_update_period, contact_history_length = 0.0, self.decimation
+        else:
+            contact_update_period, contact_history_length = self.sim.dt * self.decimation, 1
         # Each arm's two finger sensors filter only that arm's objects, so a single-arm task
         # creates two sensors instead of four (and an arm filters just the objects it grasps).
         body_links = self._contact_body_links  # populated by configure_assets_instance_paths (--asset)
@@ -533,7 +555,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                     )
             for attr, prim_subpath in topology[arm]:
                 setattr(self.scene, attr, ContactSensorCfg(
-                    class_type=contact_sensor_class,
+                    class_type=ReplayedContactSensor,
                     prim_path=f"{{ENV_REGEX_NS}}/{prim_subpath}",
                     update_period=contact_update_period,
                     history_length=contact_history_length,
@@ -574,7 +596,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                 if size_info and 'size' in size_info and 'z' in size_info['size']:
                     asset_height = size_info['size']['z']
                     z_position = (
-                        ROBOT.table_position[2]
+                        table_position()[2]
                         + asset_height / 2.0
                         + self.object_spawn_z_offset_m
                     )
@@ -649,48 +671,11 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         Args:
             init_joint_pos_randomization (float): Maximum joint noise magnitude in radians (+/-).
         """
-        if hasattr(self.events, 'reset_robot_arms_left'):
-            self.events.reset_robot_arms_left.params["position_range"] = (-init_joint_pos_randomization, init_joint_pos_randomization)
-        if hasattr(self.events, 'reset_robot_arms_right'):
-            self.events.reset_robot_arms_right.params["position_range"] = (-init_joint_pos_randomization, init_joint_pos_randomization)
+        for m in self._robot_spec.manipulators:
+            getattr(self.events, f"reset_robot_arms_{m.side}").params["position_range"] = (
+                -init_joint_pos_randomization, init_joint_pos_randomization)
 
         print(f"[INFO] Joint randomization configured: +-{init_joint_pos_randomization} rad")
-
-    def configure_controller_randomization(self, robot_spec) -> None:
-        """Sample six arm-joint gains from nominal values on each episode reset."""
-        ranges = robot_spec.controller_randomization
-        for side in ("left", "right"):
-            event = None
-            if ranges is not None:
-                event = EventTermCfg(
-                    func=mdp.randomize_actuator_gains,
-                    mode="reset",
-                    params={
-                        "asset_cfg": SceneEntityCfg(f"{side}_arm", joint_names=["joint[1-6]"]),
-                        "stiffness_distribution_params": ranges["kp_scale"],
-                        "damping_distribution_params": ranges["kd_scale"],
-                        "operation": "scale",
-                        "distribution": "uniform",
-                    },
-                )
-            setattr(self.events, f"reset_{side}_arm_controller_gains", event)
-
-    def configure_finger_friction(self, robot_spec) -> None:
-        """Apply the robot's finger friction to both arms at startup and reset."""
-        event_names = (
-            "startup_left_arm_finger_friction",
-            "startup_right_arm_finger_friction",
-            "reset_left_arm_finger_friction",
-            "reset_right_arm_finger_friction",
-        )
-
-        friction = robot_spec.finger_friction
-        body_names = [finger["link"] for finger in robot_spec.fingers.values()]
-        for event_name in event_names:
-            event_cfg = getattr(self.events, event_name)
-            event_cfg.params["body_names"] = body_names
-            event_cfg.params["static_friction"] = friction
-            event_cfg.params["dynamic_friction"] = friction
 
     def configure_observation_modalities(self, observation_modalities: list[str], **kwargs):
         """Attach observation terms for the requested sensor modalities.
@@ -714,7 +699,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
 
         # One image observation term per camera in the robot config, keyed
         # "<name>_camera_<suffix>" against scene sensor "<name>_camera".
-        cameras = getattr(self, "_robot_spec", ROBOT).camera_names
+        cameras = self._robot_spec.camera_names
 
         for name in cameras:
             camera = getattr(self.scene, f"{name}_camera", None)
@@ -751,10 +736,8 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             _add_image_terms(self.observations.policy, "distance_to_image_plane", "depth")
 
         if 'proprioception' in observation_modalities:
-            self.observations.policy.left_arm_joint_pos = ObservationTermCfg(func=get_arm_joint_pos, params={"asset_cfg": SceneEntityCfg("left_arm")})
-            self.observations.policy.right_arm_joint_pos = ObservationTermCfg(func=get_arm_joint_pos, params={"asset_cfg": SceneEntityCfg("right_arm")})
-            self.observations.policy.left_gripper_state = ObservationTermCfg(func=get_gripper_continuous_state, params={"asset_cfg": SceneEntityCfg("left_arm")})
-            self.observations.policy.right_gripper_state = ObservationTermCfg(func=get_gripper_continuous_state, params={"asset_cfg": SceneEntityCfg("right_arm")})
+            for name, term in _proprioception_terms(self._robot_spec).items():
+                setattr(self.observations.policy, name, term)
 
         if 'background_mask' in observation_modalities:
             for name in cameras:

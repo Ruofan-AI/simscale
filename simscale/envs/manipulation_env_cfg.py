@@ -58,6 +58,14 @@ class ManipulationEnvCfg(ManagerBasedRLEnvCfg):
             raise ValueError(f"{name} task settings {section!r} are missing: {', '.join(missing)}")
         return deepcopy(settings)
 
+    def control_steps(self, seconds: float) -> int:
+        """The whole number of control steps nearest ``seconds``, at least one.
+
+        Task durations are configured in seconds because the control rate belongs to the
+        robot (YAM 30 Hz, OpenArm 40 Hz). Valid once the robot has set the timing.
+        """
+        return max(1, round(float(seconds) / (self.sim.dt * self.decimation)))
+
     def configure_objects_randomization(self, objects_randomization: dict[str, tuple]):
         """Compute and apply effective +/- position ranges for each object's reset event.
 

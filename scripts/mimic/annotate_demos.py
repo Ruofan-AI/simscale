@@ -14,11 +14,15 @@ From the repository root::
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
-from simscale.configs import resolve_device
+import h5py
+
+from simscale.configs import resolve_device, robot_overrides
+from simscale.configs.loader import deep_merge
 from simscale.configs.profile import load_task_profile
 from simscale.envs.launcher import add_simulation_args, launch_app
 
@@ -26,6 +30,9 @@ from simscale.envs.launcher import add_simulation_args, launch_app
 parser = argparse.ArgumentParser(description="Annotate demonstrations for MimicGen data generation.")
 parser.add_argument("--task", type=str, required=True, 
                     help="Name of the Mimic task (e.g., PutPotOnCooktop-Mimic-v0)")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the dataset (a configs/robot/<name>.yaml). "
+                         "Default: the dataset's env_args robot, else the task config's robot.")
 parser.add_argument("--input_file", type=str, required=True,
                     help="Path to input HDF5 dataset with teleoperation recordings")
 parser.add_argument("--output_file", type=str, required=True,
@@ -48,7 +55,11 @@ if not os.path.isfile(args.input_file):
     parser.error(f"Input file not found: {args.input_file}")
 if Path(args.output_file).with_suffix(".hdf5").exists():
     parser.error(f"Annotation output already exists: {args.output_file}. Choose a new filename.")
-args.device = resolve_device(args.task, "replay", args.device)
+# Rebuild the robot that recorded the dataset.
+if args.robot is None:
+    with h5py.File(args.input_file, "r") as stream:
+        args.robot = json.loads(stream["data"].attrs.get("env_args", "{}")).get("robot")
+args.device = resolve_device(args.task, "replay", args.device, robot_overrides(args.robot))
 
 # Launch IsaacLab
 simulation_app = launch_app(args)
@@ -65,7 +76,7 @@ from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
 import simscale.envs.tasks
 import simscale.envs.mimic
 
-from simscale.utils.replay import ReplayTimeline
+from simscale.utils.replay import ReplayTimeline, restore_state_keeping_targets
 from simscale.utils.recorders import configure_annotation_recorder
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
@@ -121,7 +132,7 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
     """
     global current_action_index, skip_episode, is_paused
     
-    timeline = ReplayTimeline(episode)
+    timeline = ReplayTimeline(episode, env.robot)
     initial_state = timeline.before_action(0)
 
     # Check if states are available for state-based replay
@@ -139,6 +150,8 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
     # Set initial state
     env_ids = torch.tensor([0], device=env.device, dtype=torch.int64)
     env.scene.reset_to(initial_state, env_ids, is_relative=False)
+    # As after a reset, restart stateful arm controllers at the source's initial joints.
+    env.robot.restart_actuators(env_ids)
     # Source snapshots do not include sensor history. Discard the previous
     # episode's contacts before the pre-step recorder evaluates the first grasp.
     for sensor in env.scene.sensors.values():
@@ -168,10 +181,10 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
                     return False
         
         # Restore the source state before this action. Refresh articulation
-        # kinematics and pre-step observations while retaining contacts from
-        # the preceding physics step for the subtask signals.
+        # kinematics and pre-step observations while retaining contacts and
+        # joint targets from the preceding physics step for the subtask signals.
         if pre_action_state is not None:
-            env.scene.reset_to(pre_action_state, env_ids, is_relative=False)
+            restore_state_keeping_targets(env.scene, pre_action_state, env_ids)
             env.sim.forward()
             env.obs_buf = env.observation_manager.compute(update_history=False)
         
@@ -252,13 +265,15 @@ def annotate_episode_auto(env, episode: EpisodeData, success_term=None) -> bool:
         subtask_term_signal_dict = annotated_episode.data["obs"]["datagen_info"]["subtask_term_signals"]
 
         # Mimic splits each arm at a rising edge for every non-final subtask.
+        # Check in signal order: the signals are gated in sequence, so the first
+        # missing one is the cause and every later one is a consequence.
         required_boundaries = {
             subtask.subtask_term_signal
             for subtasks in env.cfg.subtask_configs.values()
             for subtask in subtasks[:-1]
             if subtask.subtask_term_signal is not None
         }
-        for signal_name in required_boundaries:
+        for signal_name in [name for name in subtask_term_signal_dict if name in required_boundaries]:
             flags = torch.as_tensor(subtask_term_signal_dict[signal_name]).bool().flatten()
             if not torch.any(~flags[:-1] & flags[1:]):
                 print(f'\tMissing rising edge for subtask "{signal_name}".')
@@ -407,16 +422,13 @@ def main():
     env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
         mode="replay",  # replay mode: num_envs=1, terminations disabled
         device=args.device,
         seed=args.seed,
     )
 
 
-    # Replace the default recorder with annotation-specific one
-    configure_annotation_recorder(env, output_dir, output_filename, args.auto)
-    
     # Verify environment is Mimic-compatible
     if not isinstance(env, ManagerBasedRLMimicEnv):
         print(f"[ERROR] Environment is not MimicGen-compatible. Got {type(env)}")
@@ -428,6 +440,9 @@ def main():
             print("[ERROR] Environment does not implement get_subtask_term_signals()")
             print("[ERROR] Automatic annotation requires this method. Use manual mode instead.")
             return 0
+
+    # Replace the default recorder with annotation-specific one (this creates the output file)
+    configure_annotation_recorder(env, output_dir, output_filename, args.auto)
     
     # Get subtask term signal names for manual annotation
     subtask_term_signal_names = {}
@@ -492,7 +507,11 @@ def main():
     
     # Copy metadata from input dataset to output dataset
     output_file_path = os.path.join(output_dir, f"{output_filename}.hdf5")
-    if os.path.exists(output_file_path):
+    if exported_count == 0:
+        # An output with no episodes would only block the next run's filename check.
+        env.recorder_manager._dataset_file_handler.close()
+        os.remove(output_file_path)
+    elif os.path.exists(output_file_path):
         print(f"\n[INFO] Copying metadata from input to output dataset...")
         copy_dataset_metadata(args.input_file, output_file_path, asset_paths=assets_instance_paths)
     else:
