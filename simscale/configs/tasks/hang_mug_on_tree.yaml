@@ -11,8 +11,8 @@ robot:
   physics:
     disable_gravity: true
   # Mug controller gains fitted from arm motion recordings.
-  arms:
-    left:
+  articulations:
+    left_arm:
       controller:
         joint1: {stiffness: 48.0, damping: 3.75}
         joint2: {stiffness: 68.0, damping: 3.5}
@@ -20,7 +20,7 @@ robot:
         joint4: {stiffness: 37.0, damping: 1.25}
         joint5: {stiffness: 6.75, damping: 1.25}
         joint6: {stiffness: 14.0, damping: 2.5}
-    right:
+    right_arm:
       controller:
         joint1: {stiffness: 53.0, damping: 4.25}
         joint2: {stiffness: 73.5, damping: 4.0}
