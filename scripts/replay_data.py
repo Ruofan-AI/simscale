@@ -35,6 +35,9 @@ from simscale import ROOT_DIR
 # Parse arguments
 parser = argparse.ArgumentParser(description="Replay teleoperation data using ManagerBasedRLEnv")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Name of the task environment")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the dataset (a configs/robot/<name>.yaml). "
+                         "Default: the dataset's env_args robot, else the task config's robot.")
 parser.add_argument("--dataset_file", type=str, default=os.path.join(ROOT_DIR, "recorded_data", "teleoperation_data.hdf5"), 
                     help="File path to load recorded demos")
 parser.add_argument("--episode_ids", type=int, nargs="+", default=None, 
@@ -153,9 +156,16 @@ if args.state_render_only and args.replay_mode != "state":
     parser.error("--state_render_only requires --replay_mode state")
 if args.state_render_only and args.diagnostics_only:
     parser.error("--state_render_only writes LeRobot data and cannot be combined with --diagnostics_only")
+# Rebuild the robot that recorded the dataset.
+import h5py
+
+with h5py.File(args.dataset_file, "r") as stream:
+    recorded_env_args = json.loads(stream["data"].attrs.get("env_args", "{}"))
+if args.robot is None:
+    args.robot = recorded_env_args.get("robot")
 # Use the same resolved device for launcher and task construction.
-from simscale.configs import resolve_device, resolve_assets, parse_asset_args
-args.device = resolve_device(args.task, "replay", args.device)
+from simscale.configs import resolve_device, resolve_assets, parse_asset_args, robot_overrides
+args.device = resolve_device(args.task, "replay", args.device, robot_overrides(args.robot))
 
 # Validate observation modalities before launching the simulator.
 from simscale.configs.schema import validate_observation_modalities
@@ -182,6 +192,7 @@ from simscale.utils.replay import (
 # Import task configuration before selecting observation modalities.
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
+from simscale.configs.loader import deep_merge
 
 
 def reset_scene_to_state_safe(scene, state, env_ids, is_relative=False):
@@ -353,7 +364,7 @@ def main():
     task_env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
         objects_randomization=None,
         init_joint_pos_randomization=0.0,
         mode="replay",  # Replay mode
