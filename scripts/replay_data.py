@@ -156,7 +156,7 @@ if args.state_render_only and args.replay_mode != "state":
     parser.error("--state_render_only requires --replay_mode state")
 if args.state_render_only and args.diagnostics_only:
     parser.error("--state_render_only writes LeRobot data and cannot be combined with --diagnostics_only")
-# Rebuild the robot that recorded the dataset.
+# Rebuild the robot that recorded the dataset, and its session's warm-up.
 import h5py
 
 with h5py.File(args.dataset_file, "r") as stream:
@@ -186,6 +186,8 @@ from simscale.utils.replay import (
     refresh_replay_observations,
     replay_state_batches,
     restore_action_initial_state,
+    recorded_warm_up_steps,
+    warm_up_physics,
     validate_replay_prefix,
 )
 
@@ -405,6 +407,10 @@ def main():
                     print("[DIAG] Active", name, field, value[0].cpu().tolist(), flush=True)
     # Replay exports LeRobot observations, so disable the Mimic HDF5 recorder.
     disable_replay_hdf5_recording(task_env)
+    # Step the scene before the first episode exactly when the recording session did.
+    warm_up_steps = recorded_warm_up_steps(recorded_env_args)
+    if warm_up_steps:
+        warm_up_physics(task_env, steps=warm_up_steps, seed=args.seed)
 
     # Load dataset
     dataset_file_handler = HDF5DatasetFileHandler()
