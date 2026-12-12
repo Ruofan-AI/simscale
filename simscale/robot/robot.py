@@ -679,6 +679,41 @@ class Robot:
         return {name: arm.is_grasping(target_object, env_ids, normal_force_thresh)
                 for name, arm in self.arms.items()}
 
+    def restart_actuators(self, env_ids=None) -> None:
+        """Restart stateful arm controllers at the joint positions a reset wrote.
+
+        ``scene.reset`` restarts every actuator at its default pose. Reset events (Mimic's
+        randomized initial joints) and ``reset_to`` then write other joint positions. An
+        actuator with ``start_from`` (the calibrated OpenArm law) keeps its previous endpoint
+        in its own state, so without this it would pull from its default pose toward the
+        written one on the first command. Its joints' position targets are also set to the
+        written positions, since the reset's ``write_data_to_sim`` feeds them to the
+        controller as its first endpoint. Actuators without ``start_from`` are untouched.
+
+        Args:
+            env_ids (None | slice | Sequence[int] | torch.Tensor): Reset environments; None or
+                a slice means all.
+        """
+        for name in self.spec.articulations:
+            asset = self.scene[name]
+            if env_ids is None or isinstance(env_ids, slice):
+                ids = torch.arange(self.scene.num_envs, device=asset.device)
+            else:
+                ids = torch.as_tensor(env_ids, dtype=torch.long, device=asset.device).reshape(-1)
+            position = asset.data.joint_pos.torch[ids]
+            for actuator in asset.actuators.values():
+                if hasattr(actuator, "start_from"):
+                    columns = actuator.joint_indices
+                    asset.set_joint_position_target_index(target=position[:, columns], joint_ids=columns, env_ids=ids)
+                    actuator.start_from(ids.tolist(), position[:, columns])
+
+    def begin_control_step(self) -> None:
+        """Tell stateful arm controllers that a new command starts (``begin_command``)."""
+        for name in self.spec.articulations:
+            for actuator in self.scene[name].actuators.values():
+                if hasattr(actuator, "begin_command"):
+                    actuator.begin_command()
+
     def measured_action(self) -> torch.Tensor:
         """The action that holds every arm and gripper at its measured position, ``(num_envs, dim)``.
 

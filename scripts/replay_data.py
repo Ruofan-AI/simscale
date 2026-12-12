@@ -511,6 +511,11 @@ def main():
                         restore_action_initial_state(task_env.scene, pre_action_state, env_ids)
                     else:
                         reset_scene_to_state_safe(task_env.scene, pre_action_state, env_ids, is_relative=False)
+                    if step_count == 0:
+                        # The episode starts here, as after a reset: restart stateful arm
+                        # controllers at the restored joints. Later state restores keep the
+                        # controller running, as it ran while the episode was recorded.
+                        task_env.robot.restart_actuators(env_ids)
                     refresh_replay_observations(
                         task_env, cameras, env_ids, num_renders=4 if step_count == 0 else 1,
                     )
