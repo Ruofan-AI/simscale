@@ -19,11 +19,49 @@ import yaml
 
 from simscale.configs.loader import deep_merge
 
+from .manipulator import (
+    ActionLayout,
+    ArticulationSpec,
+    FingerSpec,
+    GripperSpec,
+    Manipulator,
+)
+
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
 # A finger contact sensor's scene attribute is "<arm_name>_<finger_key>" + this suffix
 # (e.g. "left_arm_lf_contact"). The grasp detector keys off the same convention.
 _CONTACT_SENSOR_SUFFIX = "_contact"
+
+
+def _parse_manipulator(name: str, data: dict, articulations: dict) -> Manipulator:
+    if data["articulation"] not in articulations:
+        raise ValueError(f"Manipulator {name} uses unknown articulation {data['articulation']!r}")
+    gripper = data["gripper"]
+    return Manipulator(
+        name=name,
+        side=data["side"],
+        articulation=data["articulation"],
+        arm_joints=tuple(data["arm_joints"]),
+        gripper=GripperSpec(
+            command_joint=gripper["command_joint"],
+            mirror_joints=tuple(gripper.get("mirror_joints") or ()),
+            open=float(gripper["open"]),
+            closed=float(gripper["closed"]),
+        ),
+        eef_body=data["eef_body"],
+        attach_body=data["attach_body"],
+        fingers=tuple(
+            FingerSpec(
+                key=key,
+                path=finger["path"],
+                keypoints=(tuple(tuple(float(v) for v in point) for point in finger["keypoints"])
+                           if finger.get("keypoints") else None),
+            )
+            for key, finger in data["fingers"].items()
+        ),
+        home=tuple(float(v) for v in data["home"]),
+    )
 
 
 class RobotSpec:
@@ -44,6 +82,23 @@ class RobotSpec:
         """
         self.name = name
         self.raw = data
+        self.articulations = {
+            key: ArticulationSpec(
+                name=key,
+                prim_root=value["prim_root"],
+                position=tuple(float(v) for v in value["position"]),
+                quaternion=tuple(float(v) for v in value["quaternion"]),
+            )
+            for key, value in data["articulations"].items()
+        }
+        self.manipulators = tuple(
+            _parse_manipulator(key, value, self.articulations)
+            for key, value in data["manipulators"].items()
+        )
+        sides = [m.side for m in self.manipulators]
+        if len(set(sides)) != len(sides):
+            raise ValueError(f"{name} manipulators repeat a side: {sides}")
+        self.action_layout = ActionLayout(self.manipulators)
 
     # ---- gripper -------------------------------------------------------
     @property
@@ -192,6 +247,18 @@ class RobotSpec:
                 by :class:`~simscale.envs.yam_bimanual_scene.YamBimanualSceneCfg`.
         """
         return self.raw["arms"][arm_name.replace("_arm", "")]["prim_root"]
+
+    # ---- manipulators --------------------------------------------------
+    def manipulator(self, name: str) -> Manipulator:
+        """The manipulator called ``name`` (a key of ``manipulators:``)."""
+        for m in self.manipulators:
+            if m.name == name:
+                return m
+        raise KeyError(f"{self.name} has no manipulator {name!r}; has {self.arm_names}")
+
+    def manipulators_of(self, articulation: str) -> list:
+        """Manipulators that live in one articulation, in action order."""
+        return [m for m in self.manipulators if m.articulation == articulation]
 
     # ---- cameras -------------------------------------------------------
     @property
