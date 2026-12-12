@@ -1,8 +1,9 @@
-"""GPU-free tests of physics randomization config, draws and their record.
+"""GPU-free tests of per-episode domain randomization: config, physics draws, their record, visual looks.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
 
+import json
 import tempfile
 import types
 import unittest
@@ -11,8 +12,10 @@ import torch
 import warp as wp
 from isaaclab.assets import BaseRigidObject
 from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
+from pxr import Usd, UsdLux
 
 from simscale.configs import loader
+from simscale.domain_randomization import DomainRandomizationManager, build_domain_randomization_cfg
 from simscale.domain_randomization.draw import HDF5_KEY, from_recorded
 from simscale.envs.tasks.yam_bimanual_env_cfg import _arm_drive_gains_are_zero
 from simscale.utils.physics_events import randomize_rigid_body_friction, read_physics_draw
@@ -189,6 +192,53 @@ class ControllerGains(unittest.TestCase):
             "arm": types.SimpleNamespace(joint_names_expr=["openarm_left_joint.*"], stiffness={".*": 80.0}, damping=4.0)})
         self.assertTrue(_arm_drive_gains_are_zero(explicit, joints))
         self.assertFalse(_arm_drive_gains_are_zero(implicit, joints))
+
+
+def light_env(num_envs=2):
+    stage = Usd.Stage.CreateInMemory()
+    UsdLux.DomeLight.Define(stage, "/World/Light").CreateIntensityAttr(1000.0)
+    return types.SimpleNamespace(sim=types.SimpleNamespace(stage=stage), num_envs=num_envs, device="cpu",
+                                 cfg=types.SimpleNamespace(_robot_spec=types.SimpleNamespace(articulations={})))
+
+
+def lighting_manager(overrides=None):
+    dr_yaml = loader.resolve(TASK, "replay", {**OPENARM, **(overrides or {})})["domain_randomization"]
+    cfg = build_domain_randomization_cfg(dr_yaml, enabled=True, material_randomization=False)
+    env = light_env()
+    manager = DomainRandomizationManager(cfg)
+    manager.initialize(env)
+    return manager, env
+
+
+def intensity(env):
+    return UsdLux.DomeLight(env.sim.stage.GetPrimAtPath("/World/Light")).GetIntensityAttr().Get()
+
+
+class VisualDraw(unittest.TestCase):
+    def test_reset_records_the_applied_look(self):
+        manager, env = lighting_manager()
+        manager.apply_randomization(torch.arange(2))
+        draw = manager.last_draw
+        self.assertEqual(set(draw), {0, 1})
+        self.assertEqual(draw[0]["lighting"]["intensity"], [intensity(env)])
+        self.assertTrue(300.0 <= intensity(env) <= 1200.0)
+        json.dumps(draw)
+
+    def test_one_look_per_episode_by_default(self):
+        manager, env = lighting_manager()
+        manager.apply_randomization(torch.arange(2))
+        look = (intensity(env), json.dumps(manager.last_draw))
+        for _ in range(100):
+            manager.maybe_apply_randomization_on_step()
+        self.assertEqual((intensity(env), json.dumps(manager.last_draw)), look)
+
+    def test_a_positive_interval_redraws_within_the_episode(self):
+        manager, env = lighting_manager({"domain_randomization": {"randomize_interval_steps": 30}})
+        manager.apply_randomization(torch.arange(2))
+        first = intensity(env)
+        for _ in range(30):
+            manager.maybe_apply_randomization_on_step()
+        self.assertNotEqual(intensity(env), first)
 
 
 if __name__ == "__main__":

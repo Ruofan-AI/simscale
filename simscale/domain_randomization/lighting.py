@@ -148,6 +148,11 @@ class LightingRandomizer:
         self._initialized = False
         self._dome_light_path = "/World/Light"  # Default path, can be overridden
     
+    @property
+    def dome_light_path(self) -> str:
+        """USD prim path of the dome light this randomizer edits."""
+        return self._dome_light_path
+
     def set_dome_light_path(self, path: str):
         """Override the dome light prim path to randomize.
 
