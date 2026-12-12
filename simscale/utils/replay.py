@@ -68,6 +68,26 @@ def disable_replay_hdf5_recording(env):
     env.recorder_manager = RecorderManager(None, env)
 
 
+def restore_state_keeping_targets(scene, state, env_ids):
+    """Restore a recorded state, keeping the joint targets the previous action set.
+
+    ``InteractiveScene.reset_to`` also sets each position target to the restored
+    position. Live, the subtask signals run before the next action and see the
+    previous action's targets. Grasp detection compares the jaw's target with its
+    position to find a jaw held open by the object (``grasp.blocked_jaw_m``).
+    """
+    env_ids = torch.as_tensor(env_ids, dtype=torch.long, device=scene.device)
+    commands = {name: articulation.actuators.target_command for name, articulation in scene.articulations.items()}
+    targets = {
+        name: (command.position.torch[env_ids].clone(), command.velocity.torch[env_ids].clone())
+        for name, command in commands.items()
+    }
+    scene.reset_to(state, env_ids, is_relative=False)
+    for name, (position, velocity) in targets.items():
+        commands[name].set_position_index(value=position, env_ids=env_ids)
+        commands[name].set_velocity_index(value=velocity, env_ids=env_ids)
+
+
 def restore_action_initial_state(scene, state, env_ids):
     """Restore the complete physical state before an action-only rollout.
 
