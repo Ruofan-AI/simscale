@@ -1,0 +1,20 @@
+{
+  "schema": "openarm-passive-mit-profile-v1",
+  "arm": "right",
+  "interface": "follower_r",
+  "source": "/home/xixin/projects/openarm-sdk/src/openarm_sdk/motor_tables.py",
+  "source_status": "Reviewed source constants; not measured firmware or physical calibration",
+  "physical_zero_and_payload_verified": false,
+  "kp_range": [0.0, 500.0],
+  "kd_range": [0.0, 5.0],
+  "joints": [
+    {"name":"openarm_right_joint1","send_id":1,"recv_id":17,"pmax_rad":12.5,"vmax_rad_s":45,"tmax_nm":54},
+    {"name":"openarm_right_joint2","send_id":2,"recv_id":18,"pmax_rad":12.5,"vmax_rad_s":45,"tmax_nm":54},
+    {"name":"openarm_right_joint3","send_id":3,"recv_id":19,"pmax_rad":12.5,"vmax_rad_s":8,"tmax_nm":28},
+    {"name":"openarm_right_joint4","send_id":4,"recv_id":20,"pmax_rad":12.5,"vmax_rad_s":8,"tmax_nm":28},
+    {"name":"openarm_right_joint5","send_id":5,"recv_id":21,"pmax_rad":12.5,"vmax_rad_s":30,"tmax_nm":10},
+    {"name":"openarm_right_joint6","send_id":6,"recv_id":22,"pmax_rad":12.5,"vmax_rad_s":30,"tmax_nm":10},
+    {"name":"openarm_right_joint7","send_id":7,"recv_id":23,"pmax_rad":12.5,"vmax_rad_s":30,"tmax_nm":10}
+  ],
+  "excluded": "Gripper motor 8 and left bus deliberately excluded. No signed coordinate transform is applied by the reviewed MIT packet codec. Physical zero/model alignment still needs verification."
+}
