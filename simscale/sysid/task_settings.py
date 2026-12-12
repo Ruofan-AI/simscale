@@ -47,9 +47,6 @@ def resolve_robot_settings(side, device, physics_hz=None):
         raise ValueError("Arm side must be 'left' or 'right'")
     resolved = loader.resolve()
     settings = resolved["sim"]
-    physics_hz = 1 / settings["dt"] if physics_hz is None else physics_hz
-    if not math.isfinite(physics_hz) or physics_hz <= 0:
-        raise ValueError("--physics_hz must be positive and finite")
     # YAM manipulators share their articulation's name; side None loads the left arm
     # with its per-arm controller override removed, i.e. the shared gains.
     articulation = f"{side or 'left'}_arm"
@@ -57,6 +54,9 @@ def resolve_robot_settings(side, device, physics_hz=None):
     if side is None:
         overrides["articulations"] = {articulation: {"controller": None}}
     spec = get_robot("yam", overrides=overrides)
+    physics_hz = 1 / spec.simulation.physics_dt if physics_hz is None else physics_hz
+    if not math.isfinite(physics_hz) or physics_hz <= 0:
+        raise ValueError("--physics_hz must be positive and finite")
     (manipulator,) = spec.manipulators_of(articulation)
     sim = SimulationCfg(
         dt=1 / physics_hz, device=device, use_newton_actuators=False,
@@ -92,8 +92,7 @@ def resolve_task_settings(task, side, device, mode="replay", config_overrides=No
     spec = robot_from_config(resolved)
     if spec.name != "yam" or not spec.disable_gravity:
         raise ValueError("This fixture requires the YAM robot and a gravity-disabled arm")
-    cfg._robot_spec = spec
-    cfg.scene.build_from_spec(spec)
+    cfg.configure_robot(spec)
     cfg.sim.device = device
     hook = getattr(cfg, "configure_device_physics", None)
     if hook:
