@@ -265,13 +265,15 @@ def annotate_episode_auto(env, episode: EpisodeData, success_term=None) -> bool:
         subtask_term_signal_dict = annotated_episode.data["obs"]["datagen_info"]["subtask_term_signals"]
 
         # Mimic splits each arm at a rising edge for every non-final subtask.
+        # Check in signal order: the signals are gated in sequence, so the first
+        # missing one is the cause and every later one is a consequence.
         required_boundaries = {
             subtask.subtask_term_signal
             for subtasks in env.cfg.subtask_configs.values()
             for subtask in subtasks[:-1]
             if subtask.subtask_term_signal is not None
         }
-        for signal_name in required_boundaries:
+        for signal_name in [name for name in subtask_term_signal_dict if name in required_boundaries]:
             flags = torch.as_tensor(subtask_term_signal_dict[signal_name]).bool().flatten()
             if not torch.any(~flags[:-1] & flags[1:]):
                 print(f'\tMissing rising edge for subtask "{signal_name}".')
@@ -427,9 +429,6 @@ def main():
     )
 
 
-    # Replace the default recorder with annotation-specific one
-    configure_annotation_recorder(env, output_dir, output_filename, args.auto)
-    
     # Verify environment is Mimic-compatible
     if not isinstance(env, ManagerBasedRLMimicEnv):
         print(f"[ERROR] Environment is not MimicGen-compatible. Got {type(env)}")
@@ -441,6 +440,9 @@ def main():
             print("[ERROR] Environment does not implement get_subtask_term_signals()")
             print("[ERROR] Automatic annotation requires this method. Use manual mode instead.")
             return 0
+
+    # Replace the default recorder with annotation-specific one (this creates the output file)
+    configure_annotation_recorder(env, output_dir, output_filename, args.auto)
     
     # Get subtask term signal names for manual annotation
     subtask_term_signal_names = {}
@@ -505,7 +507,11 @@ def main():
     
     # Copy metadata from input dataset to output dataset
     output_file_path = os.path.join(output_dir, f"{output_filename}.hdf5")
-    if os.path.exists(output_file_path):
+    if exported_count == 0:
+        # An output with no episodes would only block the next run's filename check.
+        env.recorder_manager._dataset_file_handler.close()
+        os.remove(output_file_path)
+    elif os.path.exists(output_file_path):
         print(f"\n[INFO] Copying metadata from input to output dataset...")
         copy_dataset_metadata(args.input_file, output_file_path, asset_paths=assets_instance_paths)
     else:
