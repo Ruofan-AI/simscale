@@ -4,14 +4,18 @@
 """
 
 import math
+import tempfile
 import types
 import unittest
+from pathlib import Path
 
 import numpy as np
 import torch
 
 from simscale.teleoperation.quest.clutch import ArmClutch, ControllerSample, Pose
-from simscale.teleoperation.quest.loop import Command, Outcome, Phase, TeleopSession
+from simscale.teleoperation.quest.loop import (
+    Command, ControllerLog, InputSource, Outcome, Phase, SourceTick, TeleopSession, run_session,
+)
 from simscale.teleoperation.quest.packet import decode_packet, encode_packet
 
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
@@ -117,7 +121,98 @@ def fake_env(success=True, terminate_at=()):
     return env
 
 
+class FakeDriver:
+    """Writes the left controller's x into the action so tests can see which input stepped."""
+
+    def __init__(self):
+        self.actions, self.resets = torch.zeros(1, 2), 0
+
+    def update(self, samples, *, active):
+        self.actions[0, 0] = samples["left"].pose.position_m[0] if samples["left"].valid else -1.0
+
+    def reset(self):
+        self.resets += 1
+
+
+class ScriptSource(InputSource):
+    def __init__(self, ticks):
+        self.ticks, self.outcomes = iter(ticks), []
+
+    def poll(self, env):
+        return next(self.ticks, SourceTick(None, True, False, (Command.QUIT,)))
+
+    def on_outcome(self, command, outcome, tick):
+        self.outcomes.append((command, outcome))
+
+
+def tick(x=0.0, active=True, commands=(), **buttons):
+    side = {"left": {}, "right": {}}
+    for name, value in buttons.items():
+        hand, button = name.split("_")
+        side[hand][button] = value
+    return SourceTick(encode_packet(hands(sample(x, **side["left"]), sample(**side["right"]))), active, False, commands)
+
+
+def run(ticks, env=None, save_failures=False, directory=None, source=None):
+    env = env or fake_env()
+    recorder, driver = FakeRecorder(env), FakeDriver()
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = directory or tmp
+        log = ControllerLog({"k": 1})
+        summary = run_session(env, recorder, driver, source or ScriptSource(ticks), log=log, output_dir=directory,
+                              log_name="log.npz", save_failures=save_failures)
+        saved_log = ControllerLog.load(Path(directory) / "log.npz")
+    return env, recorder, driver, summary, saved_log
+
+
 class SessionTest(unittest.TestCase):
+    def test_idle_scene_does_not_step(self):
+        env, recorder, *_ = run([tick(0.1), tick(0.2), tick(0.3)])
+        self.assertEqual(env.steps, 0)
+        self.assertEqual(env.renders, 3)
+        self.assertEqual(recorder.calls, [])
+
+    def test_buttons_start_save_and_discard(self):
+        ticks = [tick(right_primary=1.0), tick(0.1), tick(0.2, right_secondary=1.0),  # episode 1 saved
+                 tick(right_primary=1.0), tick(0.3), tick(left_primary=1.0)]        # episode 2 discarded
+        env, recorder, driver, summary, _ = run(ticks)
+        self.assertEqual(recorder.calls, ["start", "save", "start", "reset"])
+        self.assertEqual((summary["episodes_saved"], summary["episodes_discarded"]), (1, 1))
+        # Steps happen only while recording: the start ticks and the motion between.
+        self.assertEqual([a[0, 0].item() for a in env.actions], [0.0, pytest_approx(0.1), 0.0, pytest_approx(0.3)])
+        self.assertEqual(driver.resets, 2)
+
+    def test_a_held_button_issues_one_command(self):
+        _, recorder, *_ = run([tick(right_primary=1.0)] * 3 + [tick(right_secondary=1.0)])
+        self.assertEqual(recorder.calls, ["start", "save"])
+
+    def test_unsuccessful_save_is_refused_unless_failures_are_kept(self):
+        ticks = [tick(commands=(Command.START,)), tick(commands=(Command.SAVE,))]
+        _, recorder, *_ = run(ticks, env=fake_env(success=False))
+        self.assertEqual(recorder.calls, ["start"])
+        _, recorder, *_ = run(ticks, env=fake_env(success=False), save_failures=True)
+        self.assertEqual(recorder.calls, ["start", "save"])
+
+    def test_paused_headset_holds_physics(self):
+        env, *_ = run([tick(commands=(Command.START,)), tick(active=False), tick(active=False), tick()])
+        self.assertEqual(env.steps, 2)
+
+    def test_termination_discards_the_episode(self):
+        env, recorder, _, summary, _ = run([tick(commands=(Command.START,)), tick(), tick(), tick()],
+                                          env=fake_env(terminate_at={2}))
+        self.assertEqual(recorder.calls, ["start", "reset"])
+        self.assertEqual(env.steps, 2)  # IDLE after the discard
+        self.assertEqual(summary["episodes_discarded"], 1)
+
+    def test_source_hears_a_termination_and_a_later_save_keeps_nothing(self):
+        # Gate s2_arm_bands episode 18: the pot fell below the table, then the operator pressed B.
+        source = ScriptSource([tick(commands=(Command.START,)), tick(), tick(), tick(commands=(Command.SAVE,))])
+        env, recorder, _, summary, _ = run(None, env=fake_env(terminate_at={2}), source=source)
+        self.assertEqual(source.outcomes[:3], [(Command.START, Outcome.STARTED), (Command.DISCARD, Outcome.DISCARDED),
+                                               (Command.SAVE, Outcome.IGNORED)])
+        self.assertEqual(recorder.calls, ["start", "reset"])
+        self.assertEqual((summary["episodes_saved"], summary["episodes_discarded"]), (0, 1))
+
     def test_session_state_machine_ignores_out_of_phase_commands(self):
         env = fake_env()
         session = TeleopSession(FakeRecorder(env), lambda: True)
@@ -127,6 +222,10 @@ class SessionTest(unittest.TestCase):
         self.assertIs(session.apply(Command.QUIT), Outcome.STOPPED)
         self.assertIs(session.phase, Phase.STOPPED)
         self.assertEqual(session.discarded, 1)
+
+
+def pytest_approx(value):
+    return float(np.float32(value))
 
 
 if __name__ == "__main__":
