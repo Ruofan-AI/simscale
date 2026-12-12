@@ -114,20 +114,7 @@ def main(resources):
         top_viewport, left_wrist_viewport, right_wrist_viewport = (
             setup_real_camera_viewports_from_scene(task_env.scene)
         )
-        print(f"[INFO] Using built-in D405 cameras for viewports")
-
-        # Fall back to virtual cameras if real cameras are unavailable.
-        if (
-            top_viewport is None
-            and left_wrist_viewport is None
-            and right_wrist_viewport is None
-        ):
-            print(f"[WARNING] No real cameras available, falling back to virtual viewports")
-            from simscale.utils.perception import setup_camera_viewports_fallback
-
-            top_viewport, left_wrist_viewport, right_wrist_viewport = (
-                setup_camera_viewports_fallback()
-            )
+        print(f"[INFO] Using the robot's simulated cameras for viewports")
 
     # Isaac Lab stores this Gym ID in the recording's env_args metadata.
     task_env.cfg.env_name = args.task

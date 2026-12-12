@@ -69,91 +69,30 @@ def intrinsics_to_matrix(intrinsics: Dict[str, float]) -> List[float]:
         0.0, 0.0, 1.0
     ]
 
-def setup_camera_viewports_fallback():
-    """Create viewport windows for the top and left/right wrist cameras from hardcoded prim paths.
-
-    Fallback used when ``setup_real_camera_viewports_from_scene`` cannot resolve cameras from the
-    scene object. Delegates to the shared ``_setup_camera_viewport`` helper.
-
-    Returns:
-        tuple: ``(top_viewport, left_wrist_viewport, right_wrist_viewport)`` viewport windows.
-    """
-    top_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/TopCamera",
-        "Top Camera View",
-        (720, 540),
-        position_type="top",
-    )
-    left_wrist_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/LeftArm/arm/link_6/wrist_camera",
-        "Left Wrist Camera",
-        (720, 540),
-        position_type="left_wrist",
-    )
-    right_wrist_viewport = _setup_camera_viewport(
-        "/World/envs/env_0/RightArm/arm/link_6/wrist_camera",
-        "Right Wrist Camera",
-        (720, 540),
-        position_type="right_wrist",
-    )
-    return top_viewport, left_wrist_viewport, right_wrist_viewport
-
-
 def setup_real_camera_viewports_from_scene(scene):
-    """Create viewport windows bound to the top and wrist cameras resolved from the scene.
+    """Create viewport windows bound to the scene's top and wrist cameras.
+
+    Each camera's prim path is its sensor's path in env 0. A camera the robot does not have
+    (OpenArm has only ``top``) gets no window.
 
     Args:
-        scene (InteractiveScene): Scene containing the ``top_camera``, ``left_wrist_camera``, and
-            ``right_wrist_camera`` sensors.
+        scene (InteractiveScene): Scene whose ``<name>_camera`` sensors the robot config created.
 
     Returns:
         tuple: ``(top_viewport, left_wrist_viewport, right_wrist_viewport)`` viewport windows;
-            each entry is None if its camera is unavailable, and all three are None when the
-            scene is None.
+            each entry is None if the scene has no such camera.
     """
-    if scene is None:
-        print("[WARNING] No scene available for real camera viewports")
-        return None, None, None
-    
-    cameras = {}
-    cameras["top_camera"] = scene["top_camera"]
-    cameras["left_wrist_camera"] = scene["left_wrist_camera"]
-    cameras["right_wrist_camera"] = scene["right_wrist_camera"]
-    
-    if not cameras:
-        print("[WARNING] No cameras found in scene for real camera viewports")
-        return None, None, None
-    
-    # Setup viewports for each available camera
-    top_viewport = None
-    left_wrist_viewport = None
-    right_wrist_viewport = None
-    
-    if "top_camera" in cameras:
-        top_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/TopCamera",
-            "Top Camera (Real)",
-            (480, 360),
-            position_type="top"
-        )
-
-    if "left_wrist_camera" in cameras:
-        left_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/LeftArm/arm/link_6/wrist_camera",
-            "Left Wrist Camera (Real)",
-            (480, 360),
-            position_type="left_wrist"
-        )
-
-    if "right_wrist_camera" in cameras:
-        right_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/RightArm/arm/link_6/wrist_camera",
-            "Right Wrist Camera (Real)",
-            (480, 360),
-            position_type="right_wrist"
-        )
-    
-    return top_viewport, left_wrist_viewport, right_wrist_viewport
+    viewports = []
+    for name in ("top", "left_wrist", "right_wrist"):
+        camera = scene.sensors.get(f"{name}_camera")
+        if camera is None:
+            viewports.append(None)
+            continue
+        prim_path = camera.cfg.prim_path.replace(scene.env_regex_ns, scene.env_prim_paths[0])
+        title = name.replace("_", " ").title()
+        viewports.append(_setup_camera_viewport(
+            prim_path, f"{title} Camera (Real)", (480, 360), position_type=name))
+    return tuple(viewports)
 
 
 def _setup_camera_viewport(cam_prim_path, window_title, size, position_type="top"):
