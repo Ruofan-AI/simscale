@@ -155,6 +155,7 @@ class ObjectCfg(_Strict):
     mass: Optional[float] = None          # omitted for articulated objects
     asset: Optional[str] = None           # default instance dir; CLI --asset overrides
     enable_ccd: bool = False              # body-level sweep CCD; scene switch is derived automatically
+    position_offset: Optional[tuple[float, float, float]] = None  # added to the scene's nominal position (m)
     randomization: Optional[ObjectRandomizationCfg] = None
 
 

@@ -30,6 +30,14 @@ objects:
       region_size: [0.40, 0.30]
       orientation_range_deg: 5
 
+# OpenArm's shoulders are further from the pot than YAM's arms: move the pot's nominal
+# position 0.10 m toward the robot (design section 5.5). The cooktop stays.
+robots:
+  openarm:
+    objects:
+      pot:
+        position_offset: [-0.10, 0.0, 0.0]
+
 # ---- Grasp detection -------------------------------------------------
 # Both arms detect contact with the pot. Thresholds come from robot/yam.yaml.
 grasp_detect:

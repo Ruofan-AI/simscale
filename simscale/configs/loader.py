@@ -11,6 +11,11 @@ lowest -> highest precedence:
     6. variants[env_name] `modes:`[mode]         (env-name per-mode)
     7. overrides=                                (CLI / call-site, wins)
 
+Each of layers 1, 3 and 5 may hold ``robots: {<robot name>: {...}}``. The block
+for the selected robot (``robot.name`` after all layers, overrides included) is
+merged right after its own layer, with its own ``modes:``. It carries settings
+for that robot only, such as an OpenArm workstation or object placement.
+
 Nested mappings merge recursively. Scalars and lists replace the previous value.
 
 Each task file lists the exact Gymnasium IDs it configures under ``env_names``.
@@ -40,7 +45,7 @@ VALID_MODES = ("teleoperation", "replay", "mimicgen", "evaluation")
 
 # Reserved top-level keys in a task YAML that are loader bookkeeping, not
 # config values; stripped from the resolved result.
-_RESERVED_KEYS = ("env_names", "variants", "modes")
+_RESERVED_KEYS = ("env_names", "variants", "modes", "robots")
 
 
 def _load_yaml(path: str) -> dict:
@@ -152,21 +157,29 @@ def resolve(env_name: str = None, mode: str = None, overrides: dict = None) -> d
     if overrides is not None and not isinstance(overrides, dict):
         raise TypeError("config_overrides must be a dictionary of validated task settings")
 
-    config = _apply_mode_layer({}, _load_yaml(_DEFAULTS_PATH), mode)
-
+    layers = [_load_yaml(_DEFAULTS_PATH)]
     if env_name is not None:
         path = _build_env_index().get(env_name)
         if path:
             task_layer = _load_yaml(path)
-            # Shared task body (+ its per-mode block).
-            config = _apply_mode_layer(config, task_layer, mode)
-            # Env-name-specific variant block (+ its own per-mode block).
+            # Shared task body, then the env-name-specific variant block.
+            layers.append(task_layer)
             variant = (task_layer.get("variants") or {}).get(env_name)
             if variant:
-                config = _apply_mode_layer(config, variant, mode)
+                layers.append(variant)
 
-    if overrides:
-        config = deep_merge(config, overrides)
+    def merge(robot):
+        config = {}
+        for layer in layers:
+            config = _apply_mode_layer(config, layer, mode)
+            block = (layer.get("robots") or {}).get(robot)
+            if block:
+                config = _apply_mode_layer(config, block, mode)
+        return deep_merge(config, overrides) if overrides else config
+
+    # The robot selects its blocks, so find it first, without them.
+    config = merge(None)
+    config = merge((config.get("robot") or {}).get("name"))
 
     for key in _RESERVED_KEYS:
         config.pop(key, None)

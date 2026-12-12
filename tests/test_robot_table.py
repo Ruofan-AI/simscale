@@ -178,6 +178,28 @@ class RegistrySelection(unittest.TestCase):
         self.assertEqual(sorted(ROBOTS), ["openarm", "yam"])
 
 
+class RobotLayers(unittest.TestCase):
+    """``robots.<name>`` config blocks apply only when that robot is selected."""
+
+    def test_openarm_uses_its_workstation_and_shifted_pot(self):
+        for task, mode in (("PutPotOnCooktop-v0", "teleoperation"), ("PutPotOnCooktop-Mimic-v0", "mimicgen")):
+            config = get_task_config(task, mode, robot_overrides("openarm"))
+            self.assertEqual(config["workstation"]["asset"], "workstation_openarm.usda")
+            self.assertEqual(config["objects"]["pot"]["position_offset"], [-0.10, 0.0, 0.0])
+            self.assertNotIn("position_offset", config["objects"]["cooktop"])
+
+    def test_yam_is_unchanged(self):
+        config = get_task_config("PutPotOnCooktop-v0", "teleoperation")
+        self.assertEqual(config["workstation"]["asset"], "workstation_table_collision.usda")
+        self.assertNotIn("position_offset", config["objects"]["pot"])
+        self.assertNotIn("robots", config)
+
+    def test_call_site_overrides_win(self):
+        overrides = {"robot": {"name": "openarm"}, "workstation": {"asset": "workstation_table_collision.usda"}}
+        config = get_task_config("PutPotOnCooktop-v0", "teleoperation", overrides)
+        self.assertEqual(config["workstation"]["asset"], "workstation_table_collision.usda")
+
+
 class OpenArmPads(unittest.TestCase):
     def test_pad_axis_runs_from_fingertip_plane_to_pad_base(self):
         for manipulator in get_robot("openarm").manipulators:

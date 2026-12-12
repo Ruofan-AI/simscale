@@ -35,7 +35,7 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
     """Stamp resolved YAML experiment knobs onto a task config in place.
 
     Sets simulation/physics params (scene queries, PhysX iteration counts), the sim
-    device, episode length, per-object mass, material include/exclude,
+    device, episode length, per-object mass and nominal position offset, material include/exclude,
     and workstation asset. Stashes grasp-detection params on the config for the
     robot's grasp detector.
     Camera resolution and num_envs are applied by the caller (they interact
@@ -76,6 +76,10 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
         mass_kg = object_spec.get('mass')
         scene_obj = getattr(cfg.scene, object_name, None)
         spawn_cfg = getattr(scene_obj, 'spawn', None)
+        # A position offset moves the nominal pose; reset ranges stay centred on it.
+        offset = object_spec.get('position_offset')
+        if offset is not None:
+            scene_obj.init_state.pos = tuple(p + d for p, d in zip(scene_obj.init_state.pos, offset))
         if mass_kg is not None:
             for fragment in iter_physics_fragments(getattr(spawn_cfg, 'mass_props', None), MassCfg):
                 fragment.mass = float(mass_kg)
