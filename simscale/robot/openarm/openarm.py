@@ -4,6 +4,7 @@ The robot USD (variant ``umi_grippers_v3``) is ~90 MB and is not vendored. Calle
 pass its path; the builder verifies it against ``USD_SHA256`` before use.
 """
 
+import functools
 import hashlib
 import os
 from pathlib import Path
@@ -68,6 +69,45 @@ def calibrated_actuators(physics_dt=0.001, control_dt=0.025, drive_profile="vr-s
     return actuators
 
 
+@functools.cache
+def replayed_articulation_class():
+    """The PhysX articulation, with its per-physics-step Warp launches replayed on the CPU.
+
+    The calibrated law needs 1 kHz CPU physics: 25 physics steps per 40 Hz command, each
+    writing actuator commands and refreshing joint state through Isaac Lab, which launches
+    Warp kernels (implicit gripper drive, the explicit arms' output scatter, joint
+    acceleration). On the CPU each launch packs its arguments in Python for longer than the
+    kernel runs. The launches repeat on the same buffers every step, so they replay from
+    recorded launches (:mod:`simscale.utils.warp_replay`): same kernels, same buffers.
+    """
+    import isaaclab.actuators.actuator_collection as actuator_collection
+    import isaaclab.assets.articulation.ordering_kernels as ordering_kernels
+    import isaaclab.utils.warp.launch_cache as launch_cache
+    import isaaclab_physx.assets.articulation.articulation_data as articulation_data
+    from isaaclab_physx.assets.articulation import Articulation
+
+    from simscale.utils.warp_replay import replayed_launches
+
+    class ReplayedArticulation(Articulation):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            self._launches = {}
+
+        def write_data_to_sim(self):
+            if str(self.device).startswith("cuda"):
+                return super().write_data_to_sim()
+            with replayed_launches(self._launches, actuator_collection, launch_cache, ordering_kernels):
+                super().write_data_to_sim()
+
+        def update(self, dt):
+            if str(self.device).startswith("cuda"):
+                return super().update(dt)
+            with replayed_launches(self._launches, articulation_data):
+                super().update(dt)
+
+    return ReplayedArticulation
+
+
 def openarm_articulation(usd_path, actuators, *, prim_path="{ENV_REGEX_NS}/Robot", pos=(0.0, 0.0, 0.0),
                          rot=(0.0, 0.0, 0.0, 1.0), joint_pos=None):
     """Spawn the USD unchanged: its masses and solver settings are part of the calibration.
@@ -78,6 +118,7 @@ def openarm_articulation(usd_path, actuators, *, prim_path="{ENV_REGEX_NS}/Robot
         joint_pos = {f"openarm_{side}_joint{i}": value for side in ("left", "right") for i, value in enumerate(HOME, 1)}
         joint_pos["openarm_(left|right)_finger_joint.*"] = FINGER_OPEN
     return ArticulationCfg(
+        class_type=replayed_articulation_class(),
         prim_path=prim_path,
         spawn=sim_utils.UsdFileCfg(usd_path=str(verify_usd(usd_path)), activate_contact_sensors=True),
         init_state=ArticulationCfg.InitialStateCfg(pos=pos, rot=rot, joint_pos=joint_pos),
