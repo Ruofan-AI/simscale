@@ -34,6 +34,8 @@ parser = argparse.ArgumentParser(description="Evaluation-mode throughput benchma
 parser.add_argument("--num_steps", type=int, default=100, help="Number of timed environment steps")
 parser.add_argument("--warmup_steps", type=int, default=10, help="Untimed steps before measurement")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Task environment to benchmark")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot config name (default: the task config's robot)")
 parser.add_argument(
     "--asset",
     action="append",
@@ -118,10 +120,11 @@ from simscale.configs import (
     parse_asset_args,
     resolve_assets,
     resolve_device,
+    robot_overrides,
 )
 from simscale.configs.schema import validate_observation_modalities
 
-args.device = resolve_device(args.task, "evaluation", args.device)
+args.device = resolve_device(args.task, "evaluation", args.device, robot_overrides(args.robot))
 observation_modalities = [m.strip() for m in args.observation_modalities.split(",")]
 validate_observation_modalities(observation_modalities)
 args.enable_cameras |= bool({"rgb", "depth", "background_mask"}.intersection(observation_modalities))
@@ -259,6 +262,7 @@ def main():
         hdris_path=args.hdris_path,
         materials_path=args.materials_path,
         use_unseen_materials=args.use_unseen_materials,
+        config_overrides=robot_overrides(args.robot),
     )
     t_env_creation = time.perf_counter() - _t
 

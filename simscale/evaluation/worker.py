@@ -42,6 +42,7 @@ def main() -> int:
     """Run one asset selection and save its per-asset evaluation result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", required=True, help="Registered SimScale task ID")
+    parser.add_argument("--robot", help="Robot config name (default: the task config's robot)")
     parser.add_argument("--asset", action="append", type=_asset, required=True,
                         help="ROLE=INSTANCE_DIRECTORY; repeat for every task object")
     parser.add_argument("--policy", required=True, help="Import path MODULE:FACTORY")
@@ -81,13 +82,15 @@ def main() -> int:
     if args.output.exists():
         raise FileExistsError(f"Result already exists: {args.output}")
 
-    from simscale.configs import resolve_device
+    from simscale.configs import resolve_device, robot_overrides
+    from simscale.configs.loader import deep_merge
 
-    args.device = resolve_device(args.task, "evaluation", args.device)
+    args.device = resolve_device(args.task, "evaluation", args.device, robot_overrides(args.robot))
     policy_config = json.loads(args.policy_config.read_text()) if args.policy_config else {}
     task_overrides = json.loads(args.task_overrides.read_text()) if args.task_overrides else {}
     if not isinstance(policy_config, dict) or not isinstance(task_overrides, dict):
         raise TypeError("Policy config and task overrides must be JSON objects")
+    task_overrides = deep_merge(task_overrides, robot_overrides(args.robot) or {})
     session = launch_app(args)
     try:
         import numpy as np

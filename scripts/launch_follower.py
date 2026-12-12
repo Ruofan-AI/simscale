@@ -24,7 +24,7 @@ import time
 from simscale.envs.launcher import add_simulation_args, launch_app
 
 from simscale import ROOT_DIR
-from simscale.configs import parse_asset_args, resolve_assets, resolve_device
+from simscale.configs import parse_asset_args, resolve_assets, resolve_device, robot_overrides
 
 parser = argparse.ArgumentParser(description="Run the Isaac Lab simulation follower for bimanual teleoperation.")
 parser.add_argument("--task", type=str, default="PutPotOnCooktop-v0", help="Task environment to use")
@@ -32,6 +32,8 @@ parser.add_argument("--asset", action="append", default=[], metavar="NAME=PATH",
                     help="Object asset instance dir, e.g. --asset pot=/path/to/pot "
                          "(repeatable, one per object). Overrides objects.<name>.asset in the task YAML.")
 parser.add_argument("--port", type=int, default=11333, help="Port for bimanual RPC server")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot to teleoperate (a configs/robot/<name>.yaml). Default: the task config's robot.")
 
 # Task environment arguments
 parser.add_argument("--demos_per_asset", type=int, default=3,
@@ -55,7 +57,7 @@ add_simulation_args(parser)
 # Resolve the same task-specific device for Kit and the environment.
 parser.set_defaults(device=None)
 args = parser.parse_args()
-args.device = resolve_device(args.task, "teleoperation", args.device)
+args.device = resolve_device(args.task, "teleoperation", args.device, robot_overrides(args.robot))
 simulation_app = launch_app(args)
 
 from simscale.teleoperation import TeleopManagerWrapper, BimanualRPCServer
@@ -88,6 +90,7 @@ def main(resources):
         enable_self_collisions=False,
         enable_gripper_grasp_clamp=args.enable_gripper_clamp,
         enable_grasp_ray_viz=not args.disable_grasp_ray_viz,
+        config_overrides=robot_overrides(args.robot),
     )
 
     resources.callback(task_env.close)
