@@ -21,7 +21,6 @@ import torch
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils.math import quat_apply, quat_conjugate, quat_from_angle_axis, quat_mul
 
-from simscale.robot.yam import ROBOT
 from simscale.utils.physics_events import (
     resolve_env_ids,
     set_rigid_body_friction,
@@ -44,7 +43,8 @@ class GraspRayVisualizer:
         """Initialize the grasp-ray visualization and build the beam markers.
 
         Args:
-            env (ManagerBasedRLEnv): Task environment (exposes ``scene[arm]`` with finger bodies).
+            env (ManagerBasedRLEnv): Task environment (exposes ``env.robot``, whose arms own the
+                finger bodies).
             target_objects (list of str): Scene-object names counted as graspable (a ray hits when
                 a collider's prim path contains one of these; the table/robot/ground are ignored).
             beam_radius (float): Beam cylinder radius in meters (visual only).
@@ -53,25 +53,18 @@ class GraspRayVisualizer:
         self.env = env
         self.device = env.device
         self.target_objects = [str(n) for n in (target_objects or [])]
-        robot_spec = getattr(getattr(env, "cfg", None), "_robot_spec", ROBOT)
 
-        # Arm -> two (finger link, finger key) pairs, using the task-selected
-        # gripper rather than the process-wide default.
-        self._arm_fingers = {
-            arm: tuple(
-                (finger["link"], finger_key)
-                for finger_key, finger in robot_spec.fingers.items()
-            )
-            for arm in robot_spec.arm_names
-        }
-
-        # Per-finger local keypoints [tip, base1, base2], keyed by finger key (lf/rf).
-        self._kp = {
-            finger_key: torch.tensor(
-                finger["keypoints"], dtype=torch.float32, device=self.device
-            )
-            for finger_key, finger in robot_spec.fingers.items()
-        }
+        # Per arm: its articulation and two (finger body index, local keypoints [tip, base1,
+        # base2]) pairs. An arm whose fingers have no keypoints draws no beam.
+        self._arm_fingers = []
+        for arm in env.robot.arms.values():
+            fingers = arm.manipulator.fingers
+            if len(fingers) != 2 or any(f.keypoints is None for f in fingers):
+                continue
+            self._arm_fingers.append((arm.asset, tuple(
+                (body_id, torch.tensor(f.keypoints, dtype=torch.float32, device=self.device))
+                for body_id, f in zip(arm.indices.finger_body_ids, fingers)
+            )))
         self._z_axis = torch.tensor([0.0, 0.0, 1.0], device=self.device)
         self._ray_pairs = [(i, j) for i in range(3) for j in range(3)]   # (0,0) = tip-to-tip
 
@@ -107,21 +100,19 @@ class GraspRayVisualizer:
         """
         return self._markers is not None
 
-    def _finger_keypoints_world(self, arm, body_name, finger_key, env_id) -> torch.Tensor:
+    def _finger_keypoints_world(self, asset, body_id, kp, env_id) -> torch.Tensor:
         """Compute one finger's keypoints in the world frame.
 
         Args:
-            arm (Articulation): Arm articulation holding the finger body.
-            body_name (str): Finger link name ("left_finger" / "right_finger").
-            finger_key (str): Finger key ("lf"/"rf"), selecting the keypoint set.
+            asset (Articulation): Articulation holding the finger body.
+            body_id (int): Finger body index in ``asset``.
+            kp (torch.Tensor): Finger-frame keypoints [tip, base1, base2], shape (3, 3).
             env_id (int): Environment index.
 
         Returns:
             torch.Tensor: Keypoints [tip, base1, base2] in the world frame, shape (3, 3).
         """
-        idx = arm.data.body_names.index(body_name)
-        pose = arm.data.body_link_pose_w.torch[env_id, idx, :]   # [pos(3), quat xyzw(4)]
-        kp = self._kp[finger_key]
+        pose = asset.data.body_link_pose_w.torch[env_id, body_id, :]   # [pos(3), quat xyzw(4)]
         return pose[:3].unsqueeze(0) + quat_apply(pose[3:].unsqueeze(0).expand(kp.shape[0], 4), kp)
 
     def _ray_hits_target(self, start: np.ndarray, end: np.ndarray) -> bool:
@@ -192,13 +183,9 @@ class GraspRayVisualizer:
             env_id (int): Environment index to read finger poses and cast rays for.
         """
         translations, orientations, scales, indices = [], [], [], []
-        for arm_name, ((b0, s0), (b1, s1)) in self._arm_fingers.items():
-            try:
-                arm = self.env.scene[arm_name]
-            except KeyError:
-                continue
-            kps0 = self._finger_keypoints_world(arm, b0, s0, env_id)   # (3, 3) [tip, b1, b2]
-            kps1 = self._finger_keypoints_world(arm, b1, s1, env_id)
+        for asset, ((b0, kp0), (b1, kp1)) in self._arm_fingers:
+            kps0 = self._finger_keypoints_world(asset, b0, kp0, env_id)   # (3, 3) [tip, b1, b2]
+            kps1 = self._finger_keypoints_world(asset, b1, kp1, env_id)
             kps0_np, kps1_np = kps0.detach().cpu().numpy(), kps1.detach().cpu().numpy()
 
             arm_hit = any(self._ray_hits_target(kps0_np[i], kps1_np[j]) for i, j in self._ray_pairs)
@@ -256,7 +243,7 @@ class GraspAssist:
         """
         Args:
             env: The task environment (exposes ``num_envs``, ``device``, ``scene``, ``robot``).
-            arm: Scene asset name of the assisting arm (e.g. ``"left_arm"``).
+            arm: Manipulator name of the assisting arm (e.g. ``"left_arm"``).
             target: ``{"object": <scene object name>, "link": <link name | None>}``.
                 ``link`` is optional; ``None`` means the object's sole rigid body
                 (rigid objects) and it is required for articulated objects.
@@ -279,10 +266,16 @@ class GraspAssist:
         return self._engaged
 
     @property
+    def robot_arm(self):
+        """This assist's runtime arm: its articulation (possibly shared by both arms) and
+        resolved body indices."""
+        return self.env.robot.arm(self.arm)
+
+    @property
     def end_effector(self):
         """This assist's arm end-effector (robot abstraction) — the source of gripper link
         facts (``attach_link_name``, ``finger_link_names``) so mechanisms stay robot-agnostic."""
-        return self.env.robot.arms[self.arm].end_effector
+        return self.robot_arm.end_effector
 
     def update(
         self,
@@ -372,7 +365,7 @@ class FrictionGraspAssist(GraspAssist):
         self.low = float(low)
         self.body_names = self.end_effector.finger_link_names  # robot fact, gripper-agnostic
         self.verbose = bool(verbose)
-        self._asset_cfg = SceneEntityCfg(arm)
+        self._asset_cfg = SceneEntityCfg(self.robot_arm.manipulator.articulation)
 
     def _set(self, env_ids: torch.Tensor, value: float) -> None:
         set_rigid_body_friction(
@@ -601,9 +594,8 @@ class FixedJointGraspAssist(GraspAssist):
 
         Resolved from the view (not constructed) so any arm USD layout works.
         """
-        arm = self.env.scene[self.arm]
-        idx = arm.data.body_names.index(self.attach_link_name)
-        return str(arm.root_view.link_paths[env_id][idx])
+        arm = self.robot_arm
+        return str(arm.asset.root_view.link_paths[env_id][arm.indices.attach_body_id])
 
     def _object_body_prim(self, env_id: int) -> str:
         """Prim path of the target body, from the object's live PhysX view.
@@ -622,9 +614,8 @@ class FixedJointGraspAssist(GraspAssist):
 
     def _arm_link_pose_w(self, env_id: int):
         """World pose ``(pos, quat xyzw)`` of the arm's end-effector link for one env."""
-        arm = self.env.scene[self.arm]
-        idx = arm.data.body_names.index(self.attach_link_name)
-        pose = arm.data.body_link_pose_w.torch[env_id, idx, :]
+        arm = self.robot_arm
+        pose = arm.asset.data.body_link_pose_w.torch[env_id, arm.indices.attach_body_id, :]
         return pose[:3], pose[3:]
 
     def _object_body_pose_w(self, env_id: int):
@@ -850,6 +841,7 @@ def _make_grasp_assist(env, spec: dict) -> GraspAssist:
     Args:
         env: The task environment.
         spec: ``{mechanism, arm, target, grasp_delay_s, friction{...}, fixed_joint{...}}``.
+            ``arm`` (required) is a manipulator name, e.g. ``"left_arm"``.
             ``mechanism`` is one of ``"friction"`` (default), ``"target_friction"``,
             ``"fixed_joint"``, or ``"none"``;
             ``grasp_delay_s`` is the grasp window applied before engaging (see :class:`GraspAssist`).
@@ -859,7 +851,7 @@ def _make_grasp_assist(env, spec: dict) -> GraspAssist:
     if mechanism == "none":
         return NullGraspAssist(env)
 
-    arm = spec.get("arm", "left_arm")
+    arm = spec["arm"]
     target = spec.get("target", {})
     delay = float(spec.get("grasp_delay_s", 0.3))
 
