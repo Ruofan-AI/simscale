@@ -32,6 +32,7 @@ from simscale.utils.assets import OBJ_Z_OFFSET, find_contact_body_link, get_asse
 from simscale.utils.perception import extract_background_mask, joint_positions
 from simscale.configs.schema import validate_observation_modalities
 from simscale.utils.physics_events import randomize_rigid_body_friction, set_rigid_body_friction
+from simscale.utils.recorders import PhysicsDrawRecorderCfg
 
 
 def _arm_drive_gains_are_zero(articulation_cfg, arm_joints) -> bool:
@@ -227,11 +228,12 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                         "operation": "scale", "distribution": "uniform"}))
 
     def configure_physics_randomization(self, section: dict) -> None:
-        """Draw object masses and frictions and finger-pad friction at every reset.
+        """Draw object masses and frictions and finger-pad friction at every reset, and record them.
 
         Call after ``configure_robot`` and the mode configuration. Each property in the
         resolved ``physics_randomization`` section gets a reset event, so the draw holds for
-        the episode.
+        the episode; the recorder writes what PhysX holds after the reset (see
+        :mod:`simscale.domain_randomization.draw`).
 
         Args:
             section (dict): The resolved ``physics_randomization`` config, ``enabled`` true.
@@ -258,6 +260,8 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                     func=randomize_rigid_body_friction, mode="reset",
                     params={"asset_cfg": SceneEntityCfg(m.articulation), "friction_range": tuple(finger_friction),
                             "body_names": [finger.body for finger in m.fingers]}))
+        if self.recorders is not None:
+            self.recorders.record_post_reset_physics_draw = PhysicsDrawRecorderCfg()
 
     def disable_camera_rendering(self) -> None:
         """Replace render-producing sensors with bare USD camera prims.

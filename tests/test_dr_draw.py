@@ -1,16 +1,19 @@
-"""GPU-free tests of physics randomization config and draws.
+"""GPU-free tests of physics randomization config, draws and their record.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
 
+import tempfile
 import types
 import unittest
 
 import torch
 import warp as wp
 from isaaclab.assets import BaseRigidObject
+from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
 
 from simscale.configs import loader
+from simscale.domain_randomization.draw import HDF5_KEY, from_recorded
 from simscale.envs.tasks.yam_bimanual_env_cfg import _arm_drive_gains_are_zero
 from simscale.utils.physics_events import randomize_rigid_body_friction, read_physics_draw
 
@@ -150,6 +153,30 @@ class PhysicsDraw(unittest.TestCase):
         self.assertTrue(torch.equal(draw["pot"]["friction"], pot.materials[[0, 2], 0, :2]))
         self.assertTrue(torch.equal(draw["right_arm"]["finger_friction"],
                                     env.scene["robot"].root_view.materials[[0, 2], 5, :2]))
+
+    def test_hdf5_episode_round_trip(self):
+        env = fake_env()
+        draw_physics(env, None)
+        recorded = read_physics_draw(env, SECTION, [1])
+        episode = EpisodeData()
+        for entity, entry in recorded.items():
+            for name, value in entry.items():
+                episode.add(f"{HDF5_KEY}/physics/{entity}/{name}", value[0])
+        episode.add("actions", torch.zeros(4))
+        episode.pre_export()
+        with tempfile.TemporaryDirectory() as tmp:
+            handler = HDF5DatasetFileHandler()
+            handler.create(f"{tmp}/gen.hdf5")
+            handler.write_episode(episode)
+            handler.close()
+            handler.open(f"{tmp}/gen.hdf5")
+            loaded = handler.load_episode("demo_0", "cpu")
+            self.assertEqual(tuple(loaded.data[HDF5_KEY]["physics"]["pot"]["friction"].shape), (1, 2))
+            draw = from_recorded(loaded.data[HDF5_KEY])
+            handler.close()
+        self.assertEqual(draw["physics"]["pot"]["mass"], [1.5])
+        self.assertAlmostEqual(draw["physics"]["pot"]["friction"][0],
+                               float(env.scene["pot"].root_view.materials[1, 0, 0]), places=6)
 
 
 class ControllerGains(unittest.TestCase):

@@ -24,6 +24,8 @@ from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManager
 from simscale.utils.video_tools import find_working_video_tools, working_video_tools_on_path
 from simscale.utils.frame_buffer import DiskFrameBuffer
 from simscale.utils.replay import proprioception_terms
+from simscale.utils.physics_events import read_physics_draw
+from simscale.domain_randomization.draw import HDF5_KEY as DR_DRAW_KEY
 
 
 class StreamWriteMode(enum.Enum):
@@ -1660,6 +1662,23 @@ class PreStepSubtaskTermsObservationsRecorder(RecorderTerm):
 class PreStepSubtaskTermsObservationsRecorderCfg(RecorderTermCfg):
     """Configuration for the subtask terms observation recorder term."""
     class_type: type[RecorderTerm] = PreStepSubtaskTermsObservationsRecorder
+
+
+class PhysicsDrawRecorder(RecorderTerm):
+    """Recorder term that records the episode's physics draw, read back from PhysX after each reset.
+
+    The data shape is documented in :mod:`simscale.domain_randomization.draw`.
+    """
+
+    def record_post_reset(self, env_ids):
+        """Return ("dr_draw/physics", {entity: {property: tensor (len(env_ids), k)}})."""
+        return f"{DR_DRAW_KEY}/physics", read_physics_draw(self._env, self._env.cfg._physics_randomization, env_ids)
+
+
+@configclass
+class PhysicsDrawRecorderCfg(RecorderTermCfg):
+    """Configuration for the physics draw recorder term."""
+    class_type: type[RecorderTerm] = PhysicsDrawRecorder
 
 
 @configclass
