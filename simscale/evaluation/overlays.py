@@ -74,7 +74,7 @@ def capture_placements(
     manifest_fields: dict | None = None,
     pose_names: dict[str, str] | None = None,
 ) -> None:
-    """Capture top-camera PNGs and a manifest for one set of YAM task assets.
+    """Capture top-camera PNGs and a manifest for one set of task assets.
 
     Launch the simulator before calling. Asset keys are scene roles. A role can have
     a different name in the published manifest via ``pose_names``. Each episode uses
@@ -83,7 +83,6 @@ def capture_placements(
     import torch
     from PIL import Image
 
-    from simscale.robot.yam import YamActionLayout
     from simscale.utils.task_creation import create_task_environment
 
     image_dir = directory / "top_camera"
@@ -126,7 +125,7 @@ def capture_placements(
             seed = cfg.base_seed + index
             env.reset(seed=seed, warm_up=False)
             for step in range(cfg.stabilization_steps):
-                _, _, terminated, truncated, _ = env.step(YamActionLayout.hold_position(env))
+                _, _, terminated, truncated, _ = env.step(env.robot.measured_action())
                 if torch.as_tensor(terminated).any() or torch.as_tensor(truncated).any():
                     raise RuntimeError(f"{task} episode {index} ended at stabilization step {step + 1}.")
             for _ in range(cfg.render_warmup_subframes):

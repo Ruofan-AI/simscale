@@ -18,7 +18,6 @@ from simscale.utils.task_logic import check_pick_success, check_hang_success
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.assets import load_asset_size, OBJ_Z_OFFSET
 from simscale.configs import table_position
-from simscale.robot.yam import YamActionLayout
 
 
 def make_hang_mug_on_tree_env(**kwargs):
@@ -135,7 +134,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
             num_envs, dtype=torch.bool, device=self.device
         )
         self._prev_left_gripper_command = torch.full(
-            (num_envs,), self.robot.spec.finger_open("left"), dtype=torch.float32, device=self.device
+            (num_envs,), self.robot.left_arm.gripper.open, dtype=torch.float32, device=self.device
         )
 
         print(f"[INFO] HangMugOnTree Manager Environment initialized")
@@ -165,7 +164,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._stage3_anchor_mug_pos[env_ids] = 0.0
         self._right_grasp_seen_for_handover[env_ids] = False
         self._left_assist_released_for_handover[env_ids] = False
-        self._prev_left_gripper_command[env_ids] = self.robot.spec.finger_open("left")
+        self._prev_left_gripper_command[env_ids] = self.robot.left_arm.gripper.open
         for assist in self.grasp_assists.values():
             assist.reset(env_ids)
 
@@ -178,15 +177,18 @@ class HangMugOnTreeManager(YamBimanualEnv):
         that action. The release latch then prevents the assist from re-engaging until reset.
 
         Args:
-            actions: Batched absolute joint targets with the YAM 14-D action layout.
+            actions: Batched absolute joint targets in the robot's action layout.
         """
         if isinstance(actions, torch.Tensor):
             action_tensor = actions.to(self.device)
         else:
             action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
-        left_command = action_tensor[:, YamActionLayout.LEFT_GRIPPER]
-        opening_command = left_command < (self._prev_left_gripper_command - 1.0e-6)
+        left = self.robot.left_arm
+        left_command = action_tensor[:, self.robot.layout.gripper_index(left.name)]
+        # Signed toward closed, so the edge holds for either gripper direction.
+        closing_motion = (left_command - self._prev_left_gripper_command) * left.gripper.closing_sign
+        opening_command = closing_motion < -1.0e-6
         release_now = (
             self._right_grasp_seen_for_handover
             & opening_command
