@@ -241,16 +241,22 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     cfg._object_names = list((cfg_yaml.get('objects') or {}).keys())
     _apply_resolved_config(cfg, cfg_yaml)
 
-    # Resolve the task's robot/gripper selector once, then use the same spec for
-    # contact-sensor geometry, scene construction, and the runtime robot model.
+    # Resolve the task's robot once, then use the same spec for the scene, actions,
+    # contact sensors and the runtime robot.
     robot_overrides = cfg_yaml.get('robot')
     robot_spec = (
         get_robot(ROBOT.name, overrides=robot_overrides)
         if robot_overrides
         else ROBOT
     )
-    cfg._robot_spec = robot_spec
     print(f"[INFO] Creating {env_name} in {mode} mode with robot {robot_spec.name}")
+    renderer_cfg = camera_config(
+        kwargs.pop("camera_renderer", None),
+        kwargs.pop("render_antialiasing_mode", None),
+        render_profile=kwargs.pop("render_profile", None),
+        product_layout=kwargs.pop("ovrtx_product_layout", None),
+    )
+    cfg.configure_robot(robot_spec, renderer_cfg=renderer_cfg)
 
     # Per-arm grasp-detection targets come from the task YAML grasp_detect block
     # ({arm: [object, ...]}); only the listed arms get finger contact sensors. A
@@ -262,7 +268,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     if not detect_map:
         _fallback = list(getattr(cfg_class, 'CONTACT_OBJECT_NAMES', []))
         if _fallback:
-            detect_map = {'left_arm': _fallback, 'right_arm': _fallback}
+            detect_map = {name: _fallback for name in robot_spec.arm_names}
 
     # Bind asset USDs before contact sensors, which read the rigid-body links discovered here.
     if 'assets_instance_paths' in kwargs:
@@ -273,29 +279,14 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     if hasattr(cfg, 'configure_resolved_task_config'):
         cfg.configure_resolved_task_config(cfg_yaml)
 
-    cfg.configure_contact_sensors(detect_map, robot_spec=robot_spec)
+    cfg.configure_contact_sensors(detect_map)
 
     if 'objects_randomization' in kwargs:
         cfg.configure_objects_randomization(kwargs['objects_randomization'])
     if 'init_joint_pos_randomization' in kwargs:
         cfg.configure_init_joint_pos_randomization(kwargs['init_joint_pos_randomization'])
 
-    # Stashed on the cfg for the env: drives the teleop-only grasp-preview overlay
-    # (GraspRayVisualizer). _object_names are the task's scene objects -- the rays turn
-    # green only when they intersect one of these (not the table/robot/ground).
-    # Per-task robot config: the resolved task YAML's optional `robot:` block is deep-merged
-    # over the robot's own defaults (configs/robot/yam.yaml) into a task-specific spec, then
-    # the scene's arms + cameras are rebuilt from it. This is the generic channel by which a
-    # task overrides ANY robot property (controller gains, physics/gravity, arm poses, camera
-    # calibration, grasp thresholds) from its own YAML -- no per-property wiring. The spec is
-    # stashed on cfg so YamBimanualEnv binds the runtime robot model to the same overrides.
-    renderer_cfg = camera_config(
-        kwargs.pop("camera_renderer", None),
-        kwargs.pop("render_antialiasing_mode", None),
-        render_profile=kwargs.pop("render_profile", None),
-        product_layout=kwargs.pop("ovrtx_product_layout", None),
-    )
-    cfg.scene.build_from_spec(robot_spec, renderer_cfg=renderer_cfg)
+    # Robot events from the task-resolved spec: finger friction and controller-gain randomization.
     cfg.configure_finger_friction(robot_spec)
     cfg.configure_controller_randomization(robot_spec)
 
@@ -303,7 +294,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     # the left arm. YamBimanualEnv reads this when constructing the robot.
     cfg._grasp_target = 'obj_0'
     if detect_map:
-        _primary = detect_map.get('left_arm') or next((objs for objs in detect_map.values() if objs), [])
+        _primary = detect_map.get(robot_spec.arm_names[0]) or next((objs for objs in detect_map.values() if objs), [])
         if _primary:
             cfg._grasp_target = _primary[0]
 
@@ -450,8 +441,9 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         cfg.observations.policy.concatenate_terms = bool(kwargs['concatenate_terms'])
 
     if 'enable_self_collisions' in kwargs and kwargs['enable_self_collisions']:
-        for arm in (cfg.scene.left_arm, cfg.scene.right_arm):
-            for fragment in iter_physics_fragments(arm.spawn.articulation_props, PhysxArticulationCfg):
+        for name in robot_spec.articulations:
+            articulation = getattr(cfg.scene, name)
+            for fragment in iter_physics_fragments(articulation.spawn.articulation_props, PhysxArticulationCfg):
                 fragment.enabled_self_collisions = True
 
 
