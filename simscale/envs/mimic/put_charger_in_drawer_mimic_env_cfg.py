@@ -34,7 +34,7 @@ class CabinetSubTaskConfig(SubTaskConfig):
     hold_previous_target_only: bool = False
     source_joint_mode: str | None = None
     source_joint_interpolation_commands: int | None = None
-    fixed_joint_target: tuple[float, float, float, float, float, float] | None = None
+    fixed_joint_target: tuple[float, ...] | None = None
     interpolate_from_current_eef: bool = False
     source_target_signal: str | None = None
     source_target_signal_offset_steps: int = 0
@@ -160,7 +160,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
 
         # L3: Precompute the source post-pick observation motion in the current
         # cabinet frame. Among its transformed waypoints, choose the Cartesian
-        # position nearest to the live link_6 pose reached by L2. Interpolate there
+        # position nearest to the live eef pose reached by L2. Interpolate there
         # for 0.5 s, then replay through right-motion onset. This
         # reproduces the source's downward-looking observation pose without its
         # source-specific return-to-rest path.
@@ -212,7 +212,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         # L5: Transform the active source placement trajectory into the current
         # cabinet frame and select its nearest forward waypoint. Forward is the
         # horizontal direction from the currently held charger toward the cabinet;
-        # both the transformed charger and left link_6 must have non-negative
+        # both the transformed charger and left eef must have non-negative
         # progress along it. Restricting the scan to placement-motion onset through
         # the frame before gripper release skips source waiting without ever
         # skipping the opening command. The interpolation is seeded from the live
@@ -425,7 +425,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
             )
         )
 
-        # R5: Reproduce the source demo's final actual six-joint pose exactly.
+        # R5: Reproduce the source demo's final actual arm-joint pose exactly.
         # MimicGen's interpolation count excludes its endpoint, so final_commands - 1
         # intermediate steps plus the endpoint produce exactly 1.5 s of interpolation
         # commands. One target hold follows because the LeRobot recorder drops the
@@ -443,7 +443,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
                 source_joint_interpolation_commands=final_commands,
-                description=f"Right arm interpolates for exactly {final_commands} commands to the source demo's final actual six-joint pose, then holds it for recorder alignment",
+                description=f"Right arm interpolates for exactly {final_commands} commands to the source demo's final actual arm-joint pose, then holds it for recorder alignment",
             )
         )
 

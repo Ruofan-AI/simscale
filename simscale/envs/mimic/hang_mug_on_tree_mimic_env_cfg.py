@@ -7,7 +7,7 @@ retreats to an exact rest pose, the right arm moves to its exact rest pose, the
 left arm approaches the tree, and only then may the right arm hang the mug.
 
 Joint-space transition subtasks use the same opt-in MimicGen extensions as the
-cabinet task. They attach demonstrated six-joint observations to waypoints and
+cabinet task. They attach demonstrated arm-joint observations to waypoints and
 bypass IK for that arm, so "rest pose" means the exact source joint vector rather
 than another IK solution with the same Cartesian EEF pose.
 """
