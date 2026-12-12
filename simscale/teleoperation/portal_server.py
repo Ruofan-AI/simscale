@@ -27,13 +27,14 @@ class PortalSimServer:
         self._recorder = teleop_wrapper
         self._requests = Queue()
         self._latest_target = deque(maxlen=1)
+        self._dim = rpc_server.layout.dim
         self._server = portal.Server(port, errors=False)
         self._server.bind("command_bimanual_joint_pos", self._queue_target)
         self._server.bind(
             "command_joint_state",
             lambda state: self._queue_target(state["pos"] if isinstance(state, dict) else state),
         )
-        methods = dict(num_dofs=lambda: 14, get_joint_pos=self._joint_positions,
+        methods = dict(num_dofs=lambda: self._dim, get_joint_pos=self._rpc.measured_action,
                        get_gripper_limits=self._gripper_limits,
                        get_observations=self._observations)
         if teleop_wrapper is not None:
@@ -84,37 +85,31 @@ class PortalSimServer:
 
     def _clear_commands(self):
         self._latest_target.clear()
-        for side in ("left", "right"):
-            setattr(self._rpc, f"{side}_arm_command", None)
-            setattr(self._rpc, f"{side}_gripper_command", None)
+        self._rpc.clear_commands()
 
     def _queue_target(self, positions):
         """Replace the pending target with a copy of the latest absolute joint positions."""
         positions = np.asarray(positions, dtype=float)
-        if positions.shape != (14,) or not np.isfinite(positions).all():
-            raise ValueError("Expected 14 finite joint/finger positions")
+        if positions.shape != (self._dim,) or not np.isfinite(positions).all():
+            raise ValueError(f"Expected {self._dim} finite joint/finger positions")
         self._latest_target.append(positions.copy())
 
-    def _joint_positions(self):
-        return np.r_[self._rpc.get_left_joint_pos(), self._rpc.get_left_gripper_pos(),
-                     self._rpc.get_right_joint_pos(), self._rpc.get_right_gripper_pos()]
-
     def _gripper_limits(self):
-        spec = self._rpc.task_env.cfg._robot_spec
-        return {side: [spec.finger_closed(side), spec.finger_open(side)]
-                for side in ("left", "right")}
+        return {m.side: [m.gripper.closed, m.gripper.open] for m in self._rpc.layout.manipulators}
 
     def _observations(self):
-        positions, velocities = [], []
-        for side in ("left", "right"):
-            arm = self._rpc.task_env.scene[f"{side}_arm"]
-            indices = [arm.joint_names.index(f"joint{i}") for i in range(1, 7)]
-            indices.append(arm.joint_names.index("left_finger"))
-            positions.append(arm.data.joint_pos.torch[0, indices].cpu().numpy().copy())
-            velocities.append(arm.data.joint_vel.torch[0, indices].cpu().numpy().copy())
+        """Measured arm joints then the gripper command joint, per arm in action order."""
+        observations, positions, velocities = {}, [], []
+        for arm in self._rpc.task_env.robot.arms.values():
+            indices = [*arm.arm_joint_ids, arm.gripper_joint_id]
+            position = arm.asset.data.joint_pos.torch[0, indices].cpu().numpy().copy()
+            velocity = arm.asset.data.joint_vel.torch[0, indices].cpu().numpy().copy()
+            observations[f"{arm.manipulator.side}_joint_pos"] = position
+            observations[f"{arm.manipulator.side}_joint_vel"] = velocity
+            positions.append(position)
+            velocities.append(velocity)
         return dict(joint_pos=np.concatenate(positions), joint_vel=np.concatenate(velocities),
-                    left_joint_pos=positions[0], right_joint_pos=positions[1],
-                    left_joint_vel=velocities[0], right_joint_vel=velocities[1])
+                    **observations)
 
     def start_server_thread(self) -> threading.Thread:
         """Start the network listener; call process_pending_requests from the sim loop."""
