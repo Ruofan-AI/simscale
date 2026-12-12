@@ -23,6 +23,7 @@ from simscale.configs import get_task_config, robot_overrides
 from simscale.configs.loader import deep_merge
 from simscale.evaluation.assets import discover_asset_selections, task_roles
 from simscale.evaluation.protocol import summarize_results
+from simscale.rendering.settings import CAMERA_RENDERERS
 from simscale.robot.spec import robot_from_config
 
 
@@ -113,6 +114,9 @@ def main() -> int:
     parser.add_argument("--camera-width", type=int)
     parser.add_argument("--camera-height", type=int)
     parser.add_argument("--image-downsample-factor", type=int)
+    parser.add_argument("--camera-renderer", choices=CAMERA_RENDERERS,
+                        help="Camera backend for the workers (default: theirs, ovrtx). "
+                             "Evaluate with the renderer the training images were exported with.")
     parser.add_argument("--enable-domain-randomization", action="store_true")
     parser.add_argument("--hdris-path")
     parser.add_argument("--materials-path")
@@ -168,6 +172,7 @@ def main() -> int:
             ("--camera_width", args.camera_width),
             ("--camera_height", args.camera_height),
             ("--image_downsample_factor", args.image_downsample_factor),
+            ("--camera_renderer", args.camera_renderer),
         ]:
             if value is not None:
                 command += [flag, str(value)]

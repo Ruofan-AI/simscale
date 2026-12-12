@@ -4,6 +4,8 @@
 """
 
 import json
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -24,6 +26,7 @@ from simscale.envs.tasks.yam_bimanual_env_cfg import _arm_drive_gains_are_zero
 from simscale.utils.physics_events import randomize_rigid_body_friction, read_physics_draw
 from simscale.utils.replay import episode_dr_draw
 
+REPO = Path(__file__).resolve().parents[1]
 TASK = "PutPotOnCooktop-Mimic-v0"
 OPENARM = {"robot": {"name": "openarm"}}
 
@@ -266,6 +269,24 @@ class ExportedDraw(unittest.TestCase):
             rows = read_lerobot_rows(Path(tmp))
         self.assertEqual(sorted(rows), [0, 1])
         self.assertEqual(rows[1]["visual"]["lighting"]["intensity"], [1.0])
+
+
+class EvaluateRenderer(unittest.TestCase):
+    def test_camera_renderer_reaches_the_workers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for category in ("Pot", "Cooktop"):
+                instance = Path(tmp) / "objects" / category / "item_000000"
+                instance.mkdir(parents=True)
+                (instance / "asset_size.json").write_text("{}")
+                (instance / "a.usd").write_text("")
+            command = [sys.executable, str(REPO / "scripts/eval/evaluate.py"), "--task", "PutPotOnCooktop-v0",
+                       "--policy", "pkg.mod:make", "--assets-root", f"{tmp}/objects",
+                       "--output-root", f"{tmp}/out", "--dry-run"]
+            with_renderer = subprocess.run(command + ["--camera-renderer", "isaac_rtx"],
+                                           capture_output=True, text=True, check=True, cwd=REPO).stdout
+            without = subprocess.run(command, capture_output=True, text=True, check=True, cwd=REPO).stdout
+        self.assertIn("--camera_renderer isaac_rtx", with_renderer)
+        self.assertNotIn("--camera_renderer", without)
 
 
 if __name__ == "__main__":
