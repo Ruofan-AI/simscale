@@ -6,7 +6,6 @@ directories — all defined in :mod:`simscale.robot.yam.yam`. The USD assets liv
 (``arm/`` and ``workstation/``).
 """
 
-from .action import YamActionLayout
 from .yam import (
     ROBOT,
     build_articulations,
@@ -19,5 +18,4 @@ __all__ = [
     "build_articulations",
     "YAM_DIR",
     "YAM_STATION_ONLY_DIR",
-    "YamActionLayout",
 ]
