@@ -1,4 +1,4 @@
-"""GPU-free tests of physics randomization config.
+"""GPU-free tests of physics randomization config and draws.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
@@ -6,11 +6,87 @@
 import types
 import unittest
 
+import torch
+import warp as wp
+from isaaclab.assets import BaseRigidObject
+
 from simscale.configs import loader
 from simscale.envs.tasks.yam_bimanual_env_cfg import _arm_drive_gains_are_zero
+from simscale.utils.physics_events import randomize_rigid_body_friction, read_physics_draw
 
 TASK = "PutPotOnCooktop-Mimic-v0"
 OPENARM = {"robot": {"name": "openarm"}}
+
+
+class FakeView:
+    """The PhysX tensor views the events use: per-env, per-shape materials and per-body masses."""
+
+    def __init__(self, num_envs, num_shapes, mass=1.5, links=None):
+        self.materials = torch.tensor([0.5, 0.5, 0.1]).repeat(num_envs, num_shapes, 1)
+        self.masses = torch.full((num_envs, 1), mass)
+        if links:
+            self.shared_metatype = types.SimpleNamespace(link_names=list(links))
+            self.link_paths = [[f"/env_0/{name}" for name in links]]
+
+    def get_material_properties(self):
+        return wp.from_torch(self.materials.clone())
+
+    def set_material_properties(self, materials, env_ids):
+        ids = wp.to_torch(env_ids).long()
+        self.materials[ids] = wp.to_torch(materials)[ids]
+
+    def get_masses(self):
+        return wp.from_torch(self.masses.clone())
+
+
+class FakeRigidObject(BaseRigidObject):
+    """A backend rigid object: a BaseRigidObject, as isaaclab_physx's is, not the factory class."""
+
+    root_view = property(lambda self: self._view)
+
+
+FakeRigidObject.__abstractmethods__ = frozenset()
+
+
+def rigid_object(view):
+    asset = object.__new__(FakeRigidObject)
+    asset._view = view
+    return asset
+
+
+def robot_articulation(view, shapes_per_link):
+    sim_view = types.SimpleNamespace(create_rigid_body_view=lambda path: types.SimpleNamespace(
+        max_shapes=shapes_per_link[path.rsplit("/", 1)[1]]))
+    return types.SimpleNamespace(root_view=view, _physics_sim_view=sim_view)
+
+
+def fake_env(num_envs=3):
+    """Pot (2 shapes), cooktop (3 shapes) and a robot whose two arms each have two finger links."""
+    links = {"base": 1, "l_lf": 2, "l_rf": 2, "r_lf": 2, "r_rf": 2}
+    scene = {
+        "pot": rigid_object(FakeView(num_envs, 2, mass=1.5)),
+        "cooktop": rigid_object(FakeView(num_envs, 3, mass=5.0)),
+        "robot": robot_articulation(FakeView(num_envs, sum(links.values()), links=links), links),
+    }
+    arm = lambda name, side: types.SimpleNamespace(name=name, articulation="robot", fingers=[
+        types.SimpleNamespace(body=f"{side}_lf"), types.SimpleNamespace(body=f"{side}_rf")])
+    spec = types.SimpleNamespace(manipulators=[arm("left_arm", "l"), arm("right_arm", "r")])
+    return types.SimpleNamespace(scene=scene, num_envs=num_envs, device="cpu",
+                                 cfg=types.SimpleNamespace(_robot_spec=spec))
+
+
+SECTION = {"enabled": True,
+           "objects": {"pot": {"mass_scale": [0.8, 1.2], "friction": [0.4, 0.6]}},
+           "fingers": {"friction": [0.4, 0.6]}}
+
+
+def draw_physics(env, env_ids):
+    """The friction events physics randomization adds for SECTION, run as one reset."""
+    # A range that excludes FakeView's 0.5, so a skipped write shows.
+    randomize_rigid_body_friction(env, env_ids, types.SimpleNamespace(name="pot"), (0.6, 1.2))
+    for arm in env.cfg._robot_spec.manipulators:
+        randomize_rigid_body_friction(env, env_ids, types.SimpleNamespace(name="robot"), (0.4, 0.6),
+                                      body_names=[f.body for f in arm.fingers])
 
 
 class PhysicsRandomizationConfig(unittest.TestCase):
@@ -36,6 +112,44 @@ class PhysicsRandomizationConfig(unittest.TestCase):
                     {"objects": {"kettle": {"friction": [0.5, 1.0]}}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 loader.resolve(TASK, "mimicgen", {**OPENARM, "physics_randomization": bad})
+
+
+class PhysicsDraw(unittest.TestCase):
+    def test_one_friction_per_env_on_every_shape_and_restitution_kept(self):
+        env = fake_env()
+        torch.manual_seed(0)
+        draw_physics(env, None)
+        pot = env.scene["pot"].root_view.materials
+        self.assertTrue(torch.equal(pot[:, :, 0], pot[:, :1, 0].expand_as(pot[:, :, 0])))  # same on all shapes
+        self.assertTrue(torch.equal(pot[:, :, 0], pot[:, :, 1]))  # static == dynamic
+        self.assertEqual(len(set(pot[:, 0, 0].tolist())), env.num_envs)  # a draw per env
+        self.assertTrue(((pot[..., 0] >= 0.6) & (pot[..., 0] <= 1.2)).all())
+        self.assertTrue(torch.all(pot[..., 2] == 0.1))
+        robot = env.scene["robot"].root_view.materials
+        self.assertTrue(torch.all(robot[:, 0, 0] == 0.5))  # base link untouched
+        self.assertTrue(((robot[:, 1:, 0] >= 0.4) & (robot[:, 1:, 0] <= 0.6)).all())
+        self.assertTrue(torch.equal(robot[:, 1:5, 0], robot[:, 1:2, 0].expand(-1, 4)))  # one per arm
+        self.assertFalse(torch.equal(robot[:, 1, 0], robot[:, 5, 0]))  # arms drawn separately
+
+    def test_partial_reset_redraws_only_its_envs(self):
+        env = fake_env()
+        draw_physics(env, None)
+        before = env.scene["pot"].root_view.materials.clone()
+        draw_physics(env, torch.tensor([1]))
+        after = env.scene["pot"].root_view.materials
+        self.assertTrue(torch.equal(before[[0, 2]], after[[0, 2]]))
+        self.assertFalse(torch.equal(before[1], after[1]))
+
+    def test_recorded_draw_is_what_physx_holds(self):
+        env = fake_env()
+        draw_physics(env, None)
+        draw = read_physics_draw(env, SECTION, [0, 2])
+        pot = env.scene["pot"].root_view
+        self.assertEqual(set(draw), {"pot", "left_arm", "right_arm"})
+        self.assertTrue(torch.equal(draw["pot"]["mass"], pot.masses[[0, 2]]))
+        self.assertTrue(torch.equal(draw["pot"]["friction"], pot.materials[[0, 2], 0, :2]))
+        self.assertTrue(torch.equal(draw["right_arm"]["finger_friction"],
+                                    env.scene["robot"].root_view.materials[[0, 2], 5, :2]))
 
 
 class ControllerGains(unittest.TestCase):

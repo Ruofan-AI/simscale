@@ -102,6 +102,9 @@ parser.add_argument("--enable_domain_randomization", action="store_true",
                          "Material replacement and properties can be toggled independently.")
 parser.add_argument("--hdris_path", type=str, default=None,
                     help="Path to folder containing .hdr files for HDRI lighting randomization")
+parser.add_argument("--enable_physics_randomization", action="store_true",
+                    help="Draw the task's physics_randomization ranges (object mass and friction, "
+                         "finger friction) at every trial's reset and record each draw under dr_draw/physics.")
 parser.add_argument("--materials_path", type=str, default=None,
                     help="Path to local materials folder for texture randomization. "
                          "If not set, auto-detects from assets/materials/.")
@@ -689,7 +692,10 @@ def main():
     env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
+        config_overrides=deep_merge(
+            deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
+            {"physics_randomization": {"enabled": True}} if args.enable_physics_randomization else {},
+        ),
         mode="mimicgen",  # MimicGen data generation mode
         observation_modalities=observation_modalities,
         enable_self_collisions=False,

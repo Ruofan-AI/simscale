@@ -14,6 +14,8 @@ this three-value tensor API.
 Contents:
     ``set_rigid_body_friction`` - friction on whole bodies (all collision shapes of the
         named links / the whole RigidObject).
+    ``randomize_rigid_body_friction`` - one random friction per env on whole bodies.
+    ``read_physics_draw`` - PhysX's current randomized masses and frictions (the episode's draw).
     ``set_rigid_body_friction_by_prim_substring`` - friction on only the collision shapes
         whose USD prim path contains a substring (e.g. a cabinet ``handle_col`` shape).
     ``set_articulation_body_mass`` - fixed mass (and scaled inertia) on selected links.
@@ -26,7 +28,7 @@ from collections.abc import Sequence
 
 import torch
 import warp as wp
-from isaaclab.assets import Articulation, RigidObject
+from isaaclab.assets import Articulation, BaseRigidObject, RigidObject
 from isaaclab.managers import SceneEntityCfg
 
 
@@ -105,8 +107,8 @@ def set_rigid_body_friction(
     env_ids: torch.Tensor | slice | None,
     asset_cfg: SceneEntityCfg,
     body_names: list[str] | None = None,
-    static_friction: float = 0.5,
-    dynamic_friction: float | None = None,
+    static_friction: float | torch.Tensor = 0.5,
+    dynamic_friction: float | torch.Tensor | None = None,
     verbose: bool = False,
 ):
     """EventTerm: write PhysX friction on selected bodies at runtime.
@@ -125,8 +127,8 @@ def set_rigid_body_friction(
         body_names: Link names whose collision shapes will be updated. Required
             for ``Articulation`` assets. Ignored for ``RigidObject`` (which has
             only one body).
-        static_friction: New static friction value.
-        dynamic_friction: New dynamic friction. Defaults to ``static_friction``.
+        static_friction: New static friction: one value, or one per env in ``env_ids``.
+        dynamic_friction: New dynamic friction, shaped as ``static_friction``. Defaults to it.
         verbose: If True, print a ``[FRICTION]`` log line per call.
     """
     asset: Articulation | RigidObject = env.scene[asset_cfg.name]
@@ -136,12 +138,14 @@ def set_rigid_body_friction(
     if env_ids_cpu.numel() == 0:
         return
 
-    dyn = static_friction if dynamic_friction is None else dynamic_friction
-
     # get -> modify selected slice -> set back. Sparse set is not supported.
     mats = wp.to_torch(view.get_material_properties()).clone()
+    # (1, 1) for one value, (len(env_ids), 1) for one per env: broadcasts over shapes.
+    static = torch.as_tensor(static_friction, dtype=mats.dtype).reshape(-1, 1)
+    dyn = static if dynamic_friction is None else torch.as_tensor(dynamic_friction, dtype=mats.dtype).reshape(-1, 1)
 
-    if isinstance(asset, RigidObject):
+    # Runtime assets are backend classes (isaaclab_physx), subclasses of the base class only.
+    if isinstance(asset, BaseRigidObject):
         # Single-body rigid object: write to every collision shape.
         # Tensor shape is (num_envs, num_shapes, 3); no per-body slice walk needed.
         num_shapes = mats.shape[1]
@@ -152,10 +156,10 @@ def set_rigid_body_friction(
             print(
                 f"[FRICTION] asset='{asset_cfg.name}' (rigid) "
                 f"shapes=[0:{num_shapes}] envs={env_ids_cpu.tolist()} "
-                f"static {prev_static:.3f} -> {static_friction:.3f}, "
-                f"dynamic {prev_dynamic:.3f} -> {dyn:.3f}"
+                f"static {prev_static:.3f} -> {float(static[0]):.3f}, "
+                f"dynamic {prev_dynamic:.3f} -> {float(dyn[0]):.3f}"
             )
-        mats[env_ids_cpu, :, 0] = static_friction
+        mats[env_ids_cpu, :, 0] = static
         mats[env_ids_cpu, :, 1] = dyn
         view.set_material_properties(wp.from_torch(mats), wp.from_torch(env_ids_cpu.to(torch.int32)))
         return
@@ -176,15 +180,58 @@ def set_rigid_body_friction(
             print(
                 f"[FRICTION] asset='{asset_cfg.name}' body='{name}' "
                 f"shapes=[{s}:{e}] envs={env_ids_cpu.tolist()} "
-                f"static {prev_static:.3f} -> {static_friction:.3f}, "
-                f"dynamic {prev_dynamic:.3f} -> {dyn:.3f}"
+                f"static {prev_static:.3f} -> {float(static[0]):.3f}, "
+                f"dynamic {prev_dynamic:.3f} -> {float(dyn[0]):.3f}"
             )
 
     for _, s, e in slices:
-        mats[env_ids_cpu, s:e, 0] = static_friction
+        mats[env_ids_cpu, s:e, 0] = static
         mats[env_ids_cpu, s:e, 1] = dyn
 
     view.set_material_properties(wp.from_torch(mats), wp.from_torch(env_ids_cpu.to(torch.int32)))
+
+
+def randomize_rigid_body_friction(
+    env,
+    env_ids: torch.Tensor | slice | None,
+    asset_cfg: SceneEntityCfg,
+    friction_range: tuple[float, float],
+    body_names: list[str] | None = None,
+):
+    """EventTerm: draw one friction per env, uniform in ``friction_range``, as static and dynamic.
+
+    Every collision shape of the selected bodies gets the same value, so an episode has one
+    friction per body set. (Isaac Lab's ``randomize_rigid_body_material`` draws per shape.)
+    """
+    env_ids_cpu = resolve_env_ids(env, env_ids, device="cpu")
+    friction = torch.empty(len(env_ids_cpu)).uniform_(*friction_range)
+    set_rigid_body_friction(env, env_ids_cpu, asset_cfg, body_names=body_names, static_friction=friction)
+
+
+def read_physics_draw(env, section: dict, env_ids) -> dict:
+    """PhysX's current values of every property ``section`` randomizes, for ``env_ids``.
+
+    ``section`` is the resolved ``physics_randomization`` config. Returns the ``physics``
+    branch of :mod:`simscale.domain_randomization.draw`: ``{entity: {property: tensor}}``,
+    each tensor float32 of shape ``(len(env_ids), k)``.
+    """
+    ids = resolve_env_ids(env, env_ids, device="cpu")
+    draw = {}
+    for name, spec in (section.get("objects") or {}).items():
+        view = env.scene[name].root_view
+        entry = {}
+        if spec.get("mass_scale"):
+            entry["mass"] = wp.to_torch(view.get_masses()).cpu()[ids, :1]
+        if spec.get("friction"):
+            entry["friction"] = wp.to_torch(view.get_material_properties()).cpu()[ids, 0, :2]
+        draw[name] = entry
+    if (section.get("fingers") or {}).get("friction"):
+        for m in env.cfg._robot_spec.manipulators:
+            asset = env.scene[m.articulation]
+            (_, start, _), *_ = _get_body_shape_slices(env, asset, m.articulation, [f.body for f in m.fingers])
+            mats = wp.to_torch(asset.root_view.get_material_properties()).cpu()
+            draw[m.name] = {"finger_friction": mats[ids, start, :2]}
+    return {entity: {key: value.clone().float() for key, value in entry.items()} for entity, entry in draw.items()}
 
 
 def _find_shape_indices_by_prim_substring(
