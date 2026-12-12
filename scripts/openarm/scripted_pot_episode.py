@@ -422,6 +422,115 @@ def outcome(env, plan, trace):
     return result
 
 
+
+class SlotEpisode:
+    """One env slot's run of a :class:`Plan`, advanced one control step per call.
+
+    The order per step is ``run_episode``'s: update each servo from the TCP the last
+    command reached, take the plan's next command (re-expressing the grasps at
+    ``begin_carry``), then solve the arms' targets. After the plan ends the last action holds.
+    """
+
+    def __init__(self, env, plan, slot):
+        self.env, self.plan, self.slot = env, plan, slot
+        self.commands = plan.commands()
+        self.servos = {name: Servo() for name in plan.names}
+        self.q_prev = {name: env.robot.arm(name).arm_joint_pos()[slot].cpu().numpy().astype(float)
+                       for name in plan.names}
+        self.commanded, self.step, self.action = {}, None, None
+
+    def tcp(self, name):
+        from pot_grasps import pose_matrix
+
+        pose = self.env.robot.arm(name).eef_pose_w()[self.slot].cpu().numpy()
+        return pose_matrix(pose[:3], pose[3:7])
+
+    def next_action(self, action):
+        """Fill ``action`` (the layout's 1-D row) with this step's targets, or hold the last one."""
+        import torch
+
+        from probe_scene import pot_pose
+
+        if self.step is not None:
+            for name, command in self.step.items():
+                if command.joints is None:
+                    self.servos[name].update(self.tcp(name), command.servo)
+        phase, self.step = next(self.commands, (None, None))
+        if phase == "begin_carry":
+            measured = {name: self.tcp(name) for name in self.plan.names}
+            self.plan.begin_carry(pot_pose(self.env, self.slot), measured)
+            for name in self.plan.names:
+                self.servos[name].rebase(measured[name], self.commanded[name])
+            phase, self.step = next(self.commands, (None, None))
+        if self.step is None:
+            action[:] = self.action
+            return
+        layout, spec = self.env.robot.layout, self.env.robot.spec
+        for name, command in self.step.items():
+            q, _, pose = arm_target(self.plan, name, command, self.servos[name], self.q_prev[name])
+            if pose is not None:
+                self.commanded[name] = pose
+            self.q_prev[name] = q
+            action[layout.arm_slice(name)] = torch.as_tensor(q, dtype=action.dtype)
+            action[layout.gripper_index(name)] = spec.manipulator(name).gripper.position(command.closure)
+        self.action = action.clone()
+
+
+class PotProgram:
+    """The Phase 5 scripted episode as an evaluation model: a fresh :class:`Plan` per slot and reset.
+
+    Like the YAM programs it reads the simulator's pot, cooktop and TCP poses to plan.
+    """
+
+    def __init__(self, env, demos):
+        from usd_fk import UsdChain
+
+        self.env = env
+        self.chain = UsdChain(env.scene["robot"].cfg.spawn.usd_path)
+        self.demos = demos
+        self.episodes = [None] * env.num_envs
+
+    def predict(self, inputs):
+        import torch
+
+        if inputs.slots != tuple(range(self.env.num_envs)):
+            raise ValueError("The pot program requires every environment slot each step")
+        actions = inputs.state.to(dtype=torch.float32).clone()
+        for slot, action in enumerate(actions):
+            if self.episodes[slot] is None:
+                self.episodes[slot] = SlotEpisode(self.env, Plan(self.env, self.chain, self.demos, slot), slot)
+            self.episodes[slot].next_action(action)
+        return actions.unsqueeze(1)
+
+    def on_episode_end(self, slot):
+        self.episodes[slot] = None
+
+
+def create_policy(*, env, assets, config):
+    """Evaluation factory: ``evaluate.py --robot openarm --policy scripts.openarm.scripted_pot_episode:create_policy``.
+
+    ``config["demos"]`` is the glob of YAM pot demos for the handle grasps (default: the
+    evaluated pot pair's, e.g. ``pot_000000.npz``).
+    """
+    global Rotation, Slerp
+    from scipy.spatial.transform import Rotation, Slerp
+
+    from pot_grasps import demo_grasps
+
+    from simscale.evaluation.yam_policy_wrapper import YamActionChunkPolicy
+
+    if env.robot.spec.name != "openarm":
+        raise ValueError(f"The scripted pot episode drives the OpenArm, not {env.robot.spec.name!r}")
+    if int(config.get("n_action_steps", 1)) != 1 or int(config.get("warmup_steps", 0)) != 0:
+        raise ValueError("The scripted pot program needs one action per step and no warmup")
+    pair = Path(assets["pot"]).name.rsplit("_", 1)[-1]
+    demos = demo_grasps(config.get("demos", f"pot_{pair}.npz"))
+    if not demos:
+        raise ValueError(f"No YAM pot demos match {config.get('demos', f'pot_{pair}.npz')!r}")
+    return YamActionChunkPolicy(PotProgram(env, demos), layout=env.robot.layout,
+                                num_envs=env.num_envs, device=env.device)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--episodes", type=int, default=5)
