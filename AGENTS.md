@@ -28,10 +28,10 @@ The answer is the result, the decision, or the failure that the reader needs. Ja
 | Begin a session with the human, or start a subagent | `docs/agents/workflow.md`, section "Sessions and subagents" |
 | Plan, build, test, review, or write anything for any change, or open its PR | `docs/agents/workflow.md` and `docs/agents/pstack.md` |
 | Write or test Python code, or a script that edits documents | `docs/agents/python.md` |
-| Use Isaac Sim, or change its install, type checks, code that imports it, an asset that it loads, or that asset's build or check | `docs/agents/isaac-sim.md` |
+| Use Isaac Sim, or change its install, type checks, code that imports it or Isaac Lab, an asset that it loads, or that asset's build or check | `docs/agents/isaac-sim.md` |
 | Write or change a skill, its scripts, or its scenarios | `docs/agents/skills.md` |
 | Send an automated request to a website | `docs/agents/websites.md` |
-| Save or read a memory file | `docs/agents/claude-code.md` |
+| Save or read a memory file, or work as a subagent in Claude Code | `docs/agents/claude-code.md` |
 
 ## Writing
 
