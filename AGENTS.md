@@ -65,6 +65,7 @@ Label each claim that affects the answer:
 Make the code correct first, then small, then fast. Follow the names and patterns that the repo already uses.
 
 - Name the data shape before you write logic. Use immutable records and enums, not loose maps and strings.
+- Write an Isaac Lab config as a `configclass`, as the repo does. It is the one mutable record, because Isaac Lab and the repo change configs after they build them.
 - Design each type so that it cannot hold an invalid value, such as a negative length. First, shape the type so that code cannot express the value, such as one enum in place of two booleans. Otherwise, check the value when you build the record.
 - Put the unit in the name or the type of each physical quantity, such as `length_m`.
 - Parse and validate external data where it enters the program. After that point, trust the types.

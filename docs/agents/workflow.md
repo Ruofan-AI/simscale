@@ -45,7 +45,7 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - a dependency update
   - a change to lint or CI configuration
   - a change to a document that is not a gate document
-- Each change that is not a chore belongs to a task. The PR that first adds the rules is neither a chore nor part of a task. When the human calls a change a task, it is a task, even when it fits the chore definition.
+- Each change that is not a chore belongs to a task. The PR that first adds the rules is neither a chore nor part of a task. The OpenArm stack, PRs 1 to 76, is also neither. It was opened before the rules. Its PRs follow the other rules, except for a break that a later PR of the stack or a chore fixes. When the human calls a change a task, it is a task, even when it fits the chore definition.
 
 ## Task lifecycle
 
