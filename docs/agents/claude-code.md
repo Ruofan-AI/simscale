@@ -11,3 +11,4 @@
 - Only the main session saves a memory file.
 - `MEMORY.md` in the memory folder holds a one-line pointer to each memory file.
 - A `feedback` memory file has `type: feedback` under `metadata` in its front matter.
+- In a subagent, run each command in the foreground. Claude Code can stop the background commands of a subagent without a report.

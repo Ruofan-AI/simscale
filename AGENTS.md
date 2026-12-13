@@ -92,7 +92,7 @@ Make the code correct first, then small, then fast. Follow the names and pattern
 
 ## Pull requests
 
-- Put one change in one PR. Keep a PR at 500 lines of code or fewer. `docs/agents/workflow.md` says how to count them, and when the human can allow more.
+- Put one change in one PR. Keep a PR at 300 lines of code or fewer. `docs/agents/workflow.md` says how to count them, and when the human can allow more.
 - Only the human merges a PR. Never push to `main`.
 - Say that a PR is ready only when each check passes at its head commit. When the repo has CI, GitHub must show each pass.
 - Start each PR comment that you post with the line `Agent comment`. It tells readers that the comment is not from the human.

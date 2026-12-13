@@ -139,10 +139,10 @@ Write the acceptance criteria as a table with these columns:
 - Name the branch of a gate PR `task/<NNN>-<slug>-gate-<n>`, where `<n>` is the next unused number for the task.
 - Never rename the head branch of an open PR. GitHub treats the rename as a deletion of the branch, and it closes the PR.
 - In a work item, add, change, or delete only the files that `design.md` lists for that work item. The one exception is to remove code that the work item makes unused. A chore PR changes only what its title names. Put other work that you find into a new work item or a chore.
-- Documents, lock files, and binary files count as zero toward the 500-line limit of `AGENTS.md`.
+- Documents, lock files, and binary files count as zero toward the 300-line limit of `AGENTS.md`.
 - Count the lines of a PR right after a fetch. Count from the merge base of its branch and its base branch on `origin`. Count each added line and each deleted line, with git rename detection on. Count a renamed file by its changed lines only. The total that GitHub shows includes documents, so it is not the count.
-- When a change cannot fit in 500 lines, stop before you open the PR. Tell the human the count and the reason. Open the PR only after the human confirms, and quote the confirmation in the PR body.
-- Plan each work item at 400 lines of code or fewer, because estimates are often too low. When a work item cannot be split into parts of 400 lines or fewer, explain it in `design.md`. Give its estimate and the reason.
+- When a change cannot fit in 300 lines, stop before you open the PR. Tell the human the count and the reason. Open the PR only after the human confirms, and quote the confirmation in the PR body.
+- Plan each work item at 250 lines of code or fewer, because estimates are often too low. When a work item cannot be split into parts of 250 lines or fewer, explain it in `design.md`. Give its estimate and the reason.
 - After a work item is merged into `main`, run each command of the work item again on `origin/main`. Treat a failure as a mistake.
 
 ## Recording a mistake

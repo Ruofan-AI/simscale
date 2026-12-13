@@ -3,7 +3,8 @@
 ## Code and tests
 
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
-- In a pytest test, use `tmp_path` as the temporary folder.
+- Write each test as a method of a `unittest.TestCase` subclass.
+- In a test, make each temporary folder with `tempfile.TemporaryDirectory`.
 
 ## Scripts that edit Markdown files
 
@@ -19,14 +20,14 @@
   - For Ruff and Pyright, set no `include` or `exclude` list, or any other setting that changes which files they check.
   - List each tool that you start with `uv run` as a development dependency.
 - Commit `uv.lock`.
-- Run each `uv` command from the repo root of the checkout that holds your change. Otherwise, Ruff and pytest can leave files unchecked.
+- Run each `uv` command from the repo root of the checkout that holds your change. Otherwise, a check can leave files unchecked.
 
 ## Checks before each commit
 
-- Run Pyright and the Ruff linter. When the repo has a test without the `isaac_sim` marker, also run pytest.
-- Run each check through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
-- Set Pyright's `--project` option to the repo root. Put no other file or folder on a check's command line. Without `--project`, Pyright can use a `pyrightconfig.json` from a folder above the repo.
-- Each tool skips some files. Check what these runs cover. Ruff and Pyright must check each tracked Python file. Pytest must run each tracked test without the `isaac_sim` marker, except a skip that the human confirmed.
-  - Ruff's `--show-files` option lists the files that it would check, without checking them.
-  - Pyright finds only files whose names end in `.py` or `.pyi`. End the name of each Python file in `.py` or `.pyi`. Pyright's `--verbose` option lists the patterns and folders that it skips, such as `**/.*` for names that start with a dot.
-  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the repo root. Write each test as a module-level function whose name starts with `test_`. Pytest's `-v` option lists each test result.
+- Run the unit tests with unittest discovery on the `tests` folder.
+- Run Ruff with only its `E9` and `F` rules on each Python file that the commit adds or changes. Add no finding that the same files do not have at the base commit.
+- Run each check that a project dependency provides through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
+- Ruff is not a project dependency. Run Ruff 0.17.7 as a `uv` tool.
+- Check that each run imports the code of your checkout. The editable install of a project environment can point at another checkout.
+- Each tool skips some files. Check what these runs cover. Unittest must run each tracked test.
+  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the repo root. Unittest discovery collects only files whose names match `test*.py`.

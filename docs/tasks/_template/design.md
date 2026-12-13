@@ -36,7 +36,7 @@ For each criterion in `prd.md` whose check is `command`, give its ID and the com
 
 Branch: `task/<NNN>.1-<slug>`
 
-Estimate: <lines of code. Above 400, the reason it cannot be split>
+Estimate: <lines of code. Above 250, the reason it cannot be split>
 
 Files:
 
