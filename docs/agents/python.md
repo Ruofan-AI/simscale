@@ -3,6 +3,7 @@
 ## Code and tests
 
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
+- Write an Isaac Lab config as a `configclass`, as the repo does. This is an exception to the immutable-record rule of `AGENTS.md`, because Isaac Lab and the repo change configs after they build them.
 - Write each test as a method of a `unittest.TestCase` subclass.
 - In a test, make each temporary folder with `tempfile.TemporaryDirectory`.
 
@@ -25,11 +26,11 @@
 
 ## Checks before each commit
 
-- Run the unit tests with unittest discovery on the `tests` folder.
-- When the commit tracks no test file, skip unittest. Write "not run: the commit tracks no test file" as its result. Otherwise discovery runs the `tests` package of a dependency.
+- Run the unit tests with unittest discovery on the `tests` folder of the uv project.
+- When the uv project tracks no test file, skip unittest. Write "not run: the uv project tracks no test file" as its result. Otherwise discovery runs the `tests` package of a dependency.
 - Run Ruff with only its `E9` and `F` rules on each tracked Python file. Add no finding that the base commit does not have.
 - Run each check except Ruff through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
 - Ruff is not a project dependency. Run Ruff 0.17.7 as a `uv` tool.
 - Check that each run imports the code of your checkout. The editable install of a project environment can point at another checkout. When it does, put the package folders of your checkout first on the import path.
 - Each tool skips some files. Check what these runs cover. Ruff must check each tracked Python file. Unittest must run each tracked test.
-  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the repo root. Unittest discovery collects only files whose names match `test*.py`.
+  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the root of its uv project. Unittest discovery collects only files whose names match `test*.py`.
