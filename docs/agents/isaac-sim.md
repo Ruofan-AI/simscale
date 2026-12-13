@@ -1,0 +1,26 @@
+# Isaac Sim
+
+## Install
+
+- Install Isaac Sim only with `uv`, from `pyproject.toml` and `uv.lock`.
+- In `pyproject.toml`, allow only Python 3.12. Isaac Sim needs it.
+- Isaac Sim starts only after the human accepts the NVIDIA EULA in their own environment. When it is not accepted, ask the human to accept it. Never accept it for anyone, and never commit the acceptance.
+
+## Code
+
+- Run each process that uses Isaac Sim with the Python of the project environment. A scenario run is one example.
+- To check how an Isaac Sim, Isaac Lab, Kit, or OpenUSD API behaves, run code in that environment. These APIs change between releases.
+- Import no module from the `isaacsim/extsDeprecated` folder.
+
+## Isaac Sim checks
+
+- An Isaac Sim check is a run of a script in the repo. The run steps the simulation and checks the result. The repo tracks no list of Isaac Sim checks yet.
+- Make each Isaac Sim check exit with a non-zero status when it fails. Pass that status to `SimulationApp.close`, because its fast shutdown ends the process.
+- When the changed code uses rendered images, the check renders. It asserts that each step rendered at least one frame.
+- Use Isaac Sim checks to test the code that imports Isaac Sim or Isaac Lab modules, and each asset that Isaac Sim loads. Assert the units and the up axis of each asset.
+- Before each commit that changes such code or asset, run the Isaac Sim checks that use it.
+- Run each of these checks at the base commit too, with the same arguments and seeds. In the PR body, explain each result that differs.
+- When the base commit lacks the check, or an argument that it takes, say so in the PR body.
+- When an acceptance criterion needs Isaac Sim, make its command run an Isaac Sim check.
+- Run each Isaac Sim check on a GPU that the locked Isaac Sim version supports.
+- With the output of each Isaac Sim check, give the Isaac Sim version and the GPU model.
