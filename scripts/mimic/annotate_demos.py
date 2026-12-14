@@ -76,7 +76,7 @@ from isaaclab.utils.datasets import EpisodeData, HDF5DatasetFileHandler
 import simscale.envs.tasks
 import simscale.envs.mimic
 
-from simscale.utils.replay import ReplayTimeline
+from simscale.utils.replay import ReplayTimeline, restore_state_keeping_targets
 from simscale.utils.recorders import configure_annotation_recorder
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
@@ -181,10 +181,10 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
                     return False
         
         # Restore the source state before this action. Refresh articulation
-        # kinematics and pre-step observations while retaining contacts from
-        # the preceding physics step for the subtask signals.
+        # kinematics and pre-step observations while retaining contacts and
+        # joint targets from the preceding physics step for the subtask signals.
         if pre_action_state is not None:
-            env.scene.reset_to(pre_action_state, env_ids, is_relative=False)
+            restore_state_keeping_targets(env.scene, pre_action_state, env_ids)
             env.sim.forward()
             env.obs_buf = env.observation_manager.compute(update_history=False)
         
