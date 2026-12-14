@@ -28,7 +28,7 @@ import os
 
 import yaml
 
-from .schema import validate_resolved
+from .schema import TableCfg, validate_resolved
 
 _CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 _DEFAULTS_PATH = os.path.join(_CONFIG_DIR, "defaults.yaml")
@@ -143,7 +143,8 @@ def resolve(env_name: str = None, mode: str = None, overrides: dict = None) -> d
         dict: A merged config dict with the reserved bookkeeping keys removed.
 
     Raises:
-        ValueError: if ``mode`` is given but not in VALID_MODES.
+        ValueError: if ``mode`` is given but not in VALID_MODES, or a layer changes
+            ``workstation.table`` from defaults.yaml.
         TypeError: if ``overrides`` is supplied as a non-dictionary value.
     """
     if mode is not None and mode not in VALID_MODES:
@@ -170,4 +171,12 @@ def resolve(env_name: str = None, mode: str = None, overrides: dict = None) -> d
     for key in _RESERVED_KEYS:
         config.pop(key, None)
 
-    return validate_resolved(config, env_name=env_name, mode=mode)
+    validate_resolved(config, env_name=env_name, mode=mode)
+    default_table = _load_yaml(_DEFAULTS_PATH)["workstation"]["table"]
+    if TableCfg(**config["workstation"]["table"]) != TableCfg(**default_table):
+        raise ValueError(
+            f"Invalid config for env_name={env_name!r}, mode={mode!r}: workstation.table is "
+            "set only in defaults.yaml, because task configs read it once through "
+            "simscale.configs.table_position()."
+        )
+    return config
