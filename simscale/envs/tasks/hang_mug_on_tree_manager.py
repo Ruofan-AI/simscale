@@ -59,17 +59,17 @@ class HangMugOnTreeManager(YamBimanualEnv):
             **kwargs: Task-specific keyword arguments:
                 check_gripper_release_for_hang (bool): Require both grippers released
                     for stage 3. Default True.
-                is_evaluation_mode (bool): Require 30 consecutive steps (instead of 8)
+                is_evaluation_mode (bool): Require a 1 s hold (instead of 0.27 s)
                     for stages 2 and 3. Default False.
         """
         check_gripper_release_for_hang = kwargs.pop('check_gripper_release_for_hang', True)
         is_evaluation_mode = kwargs.pop('is_evaluation_mode', False)
         kwargs.pop('pick_by_two_hands', None)
         success = cfg.task_settings("success", required=(
-            "pick_lift_threshold_m", "pick_required_consecutive_steps",
-            "handover_lift_threshold_m", "handover_required_consecutive_steps",
+            "pick_lift_threshold_m", "pick_required_hold_s",
+            "handover_lift_threshold_m", "handover_required_hold_s",
             "hang_min_height_m", "hang_min_xy_tolerance_m",
-            "hang_required_consecutive_steps", "hang_stability_threshold_m",
+            "hang_required_hold_s", "hang_stability_threshold_m",
         ))
         self._pick_lift_threshold_m = float(success["pick_lift_threshold_m"])
         self._handover_lift_threshold_m = float(success["handover_lift_threshold_m"])
@@ -111,9 +111,9 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._consecutive_handover_steps = torch.zeros(num_envs, dtype=torch.int32, device=self.device)
         self._consecutive_hang_steps = torch.zeros(num_envs, dtype=torch.int32, device=self.device)
 
-        self._pick_required_consecutive_steps = int(success["pick_required_consecutive_steps"])
-        self._handover_required_consecutive_steps = int(success["handover_required_consecutive_steps"])
-        self._hang_required_consecutive_steps = int(success["hang_required_consecutive_steps"])
+        self._pick_required_consecutive_steps = cfg.control_steps(success["pick_required_hold_s"])
+        self._handover_required_consecutive_steps = cfg.control_steps(success["handover_required_hold_s"])
+        self._hang_required_consecutive_steps = cfg.control_steps(success["hang_required_hold_s"])
 
         # Stage 3 stability check: Z position must stay within threshold of the anchor
         # recorded on the first hang frame. XY motion (dangling/swinging) is ignored;

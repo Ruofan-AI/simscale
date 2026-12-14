@@ -63,19 +63,20 @@ grasp_detect:
 # ---- Runtime kwargs forwarded to the task-env constructor -----------
 kwargs:
   gripper_grasp_clamp_extra: 0.0075
+# Durations are in seconds and become control steps at the robot's own rate.
 success:
   pick_lift_threshold_m: 0.05
-  pick_required_consecutive_steps: 8
+  pick_required_hold_s: 0.27
   handover_lift_threshold_m: 0.05
-  handover_required_consecutive_steps: 8
+  handover_required_hold_s: 0.27
   hang_min_height_m: 0.05
   hang_min_xy_tolerance_m: 0.10
-  hang_required_consecutive_steps: 30
+  hang_required_hold_s: 1.0
   hang_stability_threshold_m: 0.03
 modes:
   evaluation:
     success:
-      handover_required_consecutive_steps: 30
+      handover_required_hold_s: 1.0
   mimicgen:
     robot:
       controller_randomization:
@@ -120,17 +121,17 @@ grasp_assist:
 
 # ---- MimicGen subtask signals ---------------------------------------
 # Motion signals use link_6 and are evaluated only after the preceding phase
-# has latched. A 30-frame window is 1 s at the 30 Hz source control rate.
+# has latched. Windows are in seconds and become control steps at the robot's rate.
 mimic_signals:
   right_handover_motion_started_delta_m: 0.04   # Euclidean right link_6 displacement after mug lift
-  right_handover_motion_started_window_frames: 30
+  right_handover_motion_started_window_s: 1.0
   right_retreat_started_delta_m: 0.02           # Euclidean right link_6 displacement after handover
-  right_retreat_started_window_frames: 30
+  right_retreat_started_window_s: 1.0
   left_tree_motion_started_delta_m: 0.02        # Euclidean left link_6 displacement after right retreat
-  left_tree_motion_started_window_frames: 30
+  left_tree_motion_started_window_s: 1.0
   right_motion_started_delta_m: 0.01            # forward (+X) right link_6 displacement toward tree
-  right_motion_started_window_frames: 30
-  post_hang_arm_away_delay: 15                  # steps (0.5 s)
+  right_motion_started_window_s: 1.0
+  post_hang_arm_away_delay_s: 0.5
 
 # Example: variant settings apply only to the named Gymnasium ID.
 # Add the ID to env_names before enabling this block.

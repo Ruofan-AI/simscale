@@ -7,7 +7,6 @@ integration, gripper grasp protection, pose scheduling, and domain randomization
 
 import os
 from abc import abstractmethod
-from collections.abc import Callable
 from copy import deepcopy
 from typing import Any, Dict
 
@@ -165,14 +164,13 @@ def make_mimic_env(
     env_class: type["YamBimanualEnv"],
     *,
     cfg: YamBimanualEnvCfg | None = None,
-    configure_prebuilt: Callable[[dict], None] | None = None,
     **kwargs,
 ) -> "YamBimanualEnv":
     """Build a registered Mimic task or use the Isaac Lab config supplied by a Gym caller.
 
     A supplied config owns its scene, sensors and parallelism. Only missing task
-    metadata is filled in. Tasks can apply their own derived settings through
-    ``configure_prebuilt(resolved_config)`` before the environment starts.
+    metadata is filled in, and the config's ``configure_resolved_task_config`` runs
+    on the resolved settings, as in :func:`make_task_env`.
     """
     if cfg is None:
         kwargs.setdefault("env_name", task_id)
@@ -187,8 +185,8 @@ def make_mimic_env(
             cfg._resolved_config = config_loader.resolve(task_id, "mimicgen", kwargs.get("config_overrides"))
         if "grasp_assist" in cfg._resolved_config:
             cfg.grasp_assist = cfg.task_settings("grasp_assist")
-    if configure_prebuilt is not None:
-        configure_prebuilt(cfg._resolved_config)
+    if hasattr(cfg, "configure_resolved_task_config"):
+        cfg.configure_resolved_task_config(cfg._resolved_config)
     if "enable_self_collisions" in kwargs:
         enabled = kwargs.pop("enable_self_collisions")
         if hasattr(cfg.sim.physics, "enable_self_collisions"):

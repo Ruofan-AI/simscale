@@ -49,20 +49,20 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
         mimic_utils.enable_coordinated_forward_start_subtasks()
 
         signals = cfg.task_settings("mimic_signals", required=(
-            "pot_ready_bottom_clearance_m", "right_motion_started_window_frames",
-            "right_motion_started_delta_m", "post_release_replay_steps",
+            "pot_ready_bottom_clearance_m", "right_motion_started_window_s",
+            "right_motion_started_delta_m", "post_release_replay_s",
         ))
         self._pot_ready_bottom_clearance_m = float(signals["pot_ready_bottom_clearance_m"])
-        self._right_motion_window_frames = int(signals["right_motion_started_window_frames"])
+        self._right_motion_window_frames = cfg.control_steps(signals["right_motion_started_window_s"])
         self._right_motion_delta_m = float(signals["right_motion_started_delta_m"])
-        self._post_release_replay_steps = int(signals["post_release_replay_steps"])
+        self._post_release_replay_steps = cfg.control_steps(signals["post_release_replay_s"])
 
         if self._right_motion_window_frames < 2:
-            raise ValueError("right_motion_started_window_frames must be >= 2")
+            raise ValueError("right_motion_started_window_s must span >= 2 control steps")
         if self._right_motion_delta_m <= 0.0:
             raise ValueError("right_motion_started_delta_m must be > 0")
-        if self._post_release_replay_steps <= 0:
-            raise ValueError("post_release_replay_steps must be > 0")
+        if signals["post_release_replay_s"] <= 0:
+            raise ValueError("post_release_replay_s must be > 0")
 
         # Declared None before super().__init__ so attribute access is safe
         # in any pre-init hook; populated to zero tensors after init.
