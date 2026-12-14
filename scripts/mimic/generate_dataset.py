@@ -469,6 +469,7 @@ import simscale.envs.mimic
 from simscale.utils.task_creation import create_task_environment
 from simscale.utils.assets import load_assets_instance_paths_from_dataset
 from isaaclab_mimic.datagen.generation import env_loop, setup_async_generation
+from simscale.utils.mimic_patches import judge_trials_by_final_state
 
 
 def run_mimicgen_generation(env, args, generation_seed: int | None = None):
@@ -477,7 +478,8 @@ def run_mimicgen_generation(env, args, generation_seed: int | None = None):
     Sets the random seed, resets the environment, and drives the async generation
     loop until the requested number of trajectories succeed. The environment's
     task_success termination is disabled so episodes can record motion after
-    completion. MimicGen uses the same success condition to accept trajectories.
+    completion. A trajectory is accepted only if that success condition holds
+    in its final state.
 
     Args:
         env (ManagerBasedRLMimicEnv): The Mimic-compatible environment to generate in.
@@ -510,6 +512,7 @@ def run_mimicgen_generation(env, args, generation_seed: int | None = None):
     torch.manual_seed(seed)
     
     env.reset()
+    judge_trials_by_final_state()
 
     # Setup and run async data generation (one async generator per environment).
     async_components = setup_async_generation(

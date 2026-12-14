@@ -3,6 +3,7 @@
     .venv/bin/python -m unittest discover -s tests -v
 """
 
+import asyncio
 import math
 import types
 import unittest
@@ -10,6 +11,7 @@ from unittest import mock
 
 import torch
 
+import simscale.utils.mimic_patches as mimic_patches
 from simscale.envs.tasks import put_pot_on_cooktop_manager as pot_task
 
 HOLD_STEPS = 3
@@ -139,6 +141,45 @@ class TeleopSaveRecordsTheVerdict(unittest.TestCase):
 
     def test_success_is_labelled_successful(self):
         self.assertEqual(self.save(True), {0: True})
+
+
+class MimicTrialJudgedAtEnd(unittest.TestCase):
+    """A generated trial whose success term fired mid-trial but fails at the end exports as failed."""
+
+    def setUp(self):
+        from isaaclab_mimic.datagen.data_generator import DataGenerator
+
+        self.DataGenerator = DataGenerator
+        self.saved = (DataGenerator.generate, mimic_patches._PATCHED_FINAL_STATE_SUCCESS)
+        self.export_demo_seen = []
+
+        async def upstream_generate(gen, env_id, success_term, *args, export_demo=True, **kwargs):
+            # Upstream ORs the success term over every executed step.
+            self.export_demo_seen.append(export_demo)
+            return {"success": True, "initial_state": {}}
+
+        DataGenerator.generate = upstream_generate
+        mimic_patches._PATCHED_FINAL_STATE_SUCCESS = False
+        mimic_patches.judge_trials_by_final_state()
+
+    def tearDown(self):
+        self.DataGenerator.generate, mimic_patches._PATCHED_FINAL_STATE_SUCCESS = self.saved
+
+    def run_trial(self, final_success):
+        recorder = mock.Mock()
+        gen = types.SimpleNamespace(env=types.SimpleNamespace(device="cpu", recorder_manager=recorder))
+        term = types.SimpleNamespace(func=lambda env: torch.tensor([final_success]), params={})
+        results = asyncio.run(self.DataGenerator.generate(gen, env_id=0, success_term=term))
+        (env_ids, flags), _ = recorder.set_success_to_episodes.call_args
+        recorder.export_episodes.assert_called_once()
+        return results["success"], bool(flags.flatten()[0])
+
+    def test_failed_final_state_rejects_trial(self):
+        self.assertEqual(self.run_trial(False), (False, False))
+        self.assertEqual(self.export_demo_seen, [False])
+
+    def test_successful_final_state_accepts_trial(self):
+        self.assertEqual(self.run_trial(True), (True, True))
 
 
 if __name__ == "__main__":

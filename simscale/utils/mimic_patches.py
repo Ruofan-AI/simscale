@@ -1587,3 +1587,45 @@ def enable_nearest_higher_start_subtasks():
     generation_module.run_data_generator = (
         _run_data_generator_rejecting_unavailable_higher_start
     )
+
+
+# Judge a generated trial by its final state.
+#
+# Isaac Lab Mimic accepts a trial if the success term was True at any executed
+# step, and it keeps executing the remaining source motion after that step. A pot
+# knocked off the cooktop after a valid place, or an auto-reset that replaced the
+# recorded episode with its post-reset tail, was still exported as a success.
+
+_PATCHED_FINAL_STATE_SUCCESS = False
+
+
+def judge_trials_by_final_state():
+    """Patch DataGenerator.generate to set and export success from the trial's last state.
+
+    Call after launching the simulator so isaaclab_mimic is importable.
+    Repeated calls have no effect.
+    """
+    global _PATCHED_FINAL_STATE_SUCCESS
+    if _PATCHED_FINAL_STATE_SUCCESS:
+        return
+    _PATCHED_FINAL_STATE_SUCCESS = True
+
+    from isaaclab_mimic.datagen.data_generator import DataGenerator
+
+    original_generate = DataGenerator.generate
+
+    async def _generate_judged_at_end(self, env_id, success_term, *args, export_demo=True, **kwargs):
+        results = await original_generate(self, env_id, success_term, *args, export_demo=False, **kwargs)
+        # No step runs between the trial's last action and here: env_loop steps only
+        # once every environment has queued its next action.
+        success = bool(success_term.func(self.env, **success_term.params)[env_id])
+        env_ids = torch.tensor([env_id], dtype=torch.int64, device=self.env.device)
+        self.env.recorder_manager.set_success_to_episodes(
+            env_ids, torch.tensor([[success]], dtype=torch.bool, device=self.env.device)
+        )
+        if export_demo:
+            self.env.recorder_manager.export_episodes(env_ids)
+        results["success"] = success
+        return results
+
+    DataGenerator.generate = _generate_judged_at_end
