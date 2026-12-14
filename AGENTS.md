@@ -19,6 +19,7 @@ The answer is the result, the decision, or the failure that the reader needs. Ja
 - Write each rule in one of these places. When a rule for one tool, install, or process fits no `docs/agents/` file, add a file and its table row.
 - After you change this file or a `docs/agents/` file, check that each line of it fits the first bullet.
 - Rules win in this order: this file, then `docs/agents/`, then any other source, such as a skill.
+- A `docs/agents/` file can name an exception to a rule of this file. The exception wins over that rule.
 - When a request from the human conflicts with a rule, name the rule and ask the human to confirm.
 - When two rules conflict and neither source wins, quote both and ask the human which one to follow. Then propose a change that removes the conflict.
 - Each time before you do what a row below names, read the files in that row:

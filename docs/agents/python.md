@@ -3,7 +3,7 @@
 ## Code and tests
 
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
-- Write an Isaac Lab config as a `configclass`, as the repo does. The repo changes these configs after it builds them.
+- Write an Isaac Lab config as a `configclass`, as the repo does. This is an exception to the immutable-record rule of `AGENTS.md`, because Isaac Lab and the repo change configs after they build them.
 - Write each test as a method of a `unittest.TestCase` subclass.
 - In a test, make each temporary folder with `tempfile.TemporaryDirectory`.
 
@@ -16,20 +16,21 @@
 
 ## Tools
 
-- Keep the settings of each Python tool in `pyproject.toml` at the repo root. Add no other config file, such as `pyrightconfig.json`.
+- A folder with its own `uv.lock`, such as `packages/robot_control`, is its own uv project. Run its checks from that folder, with its `pyproject.toml` and `uv.lock`. The rules below apply to each uv project.
+- Keep the settings of each Python tool in the `pyproject.toml` of its uv project. Add no other config file, such as `pyrightconfig.json`.
 - In `pyproject.toml`:
   - For Ruff and Pyright, set no `include` or `exclude` list, or any other setting that changes which files they check.
   - List each tool that you start with `uv run` as a development dependency.
-- Commit `uv.lock`.
-- Run each `uv` command from the repo root of the checkout that holds your change. Otherwise, a check can leave files unchecked.
+- Commit each `uv.lock`.
+- Run each `uv` command from the root of its uv project, in the checkout that holds your change. Otherwise, a check can leave files unchecked.
 
 ## Checks before each commit
 
-- Run the unit tests with unittest discovery on the `tests` folder.
-- When the commit tracks no test file, skip unittest and write "no tests" as its result. Otherwise discovery runs the `tests` package of a dependency.
-- Run Ruff with only its `E9` and `F` rules on each Python file that the commit adds or changes. Add no finding that the same files do not have at the base commit.
+- Run the unit tests with unittest discovery on the `tests` folder of the uv project.
+- When the uv project tracks no test file, skip unittest. Write "not run: the uv project tracks no test file" as its result. Otherwise discovery runs the `tests` package of a dependency.
+- Run Ruff with only its `E9` and `F` rules on each tracked Python file. Add no finding that the base commit does not have.
 - Run each check except Ruff through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
 - Ruff is not a project dependency. Run Ruff 0.17.7 as a `uv` tool.
 - Check that each run imports the code of your checkout. The editable install of a project environment can point at another checkout. When it does, put the package folders of your checkout first on the import path.
-- Each tool skips some files. Check what these runs cover. Unittest must run each tracked test.
-  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the repo root. Unittest discovery collects only files whose names match `test*.py`.
+- Each tool skips some files. Check what these runs cover. Ruff must check each tracked Python file. Unittest must run each tracked test.
+  - Name each test file `test_<name>.py`, and put it directly in the `tests` folder at the root of its uv project. Unittest discovery collects only files whose names match `test*.py`.
