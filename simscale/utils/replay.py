@@ -7,6 +7,8 @@ from typing import Any
 
 import torch
 
+from simscale.domain_randomization.draw import HDF5_KEY as DR_DRAW_KEY, append_lerobot_row, from_recorded
+
 
 WARM_UP_STEPS = 40
 WARM_UP_ENV_ARG = "warm_up_steps"
@@ -239,6 +241,19 @@ def stack_replay_states(states: Sequence[dict], device: str) -> dict:
     return combine(states, "state")
 
 
+def episode_dr_draw(env: Any, episode: Any, slot: int) -> dict:
+    """An exported episode's DR draw (see :mod:`simscale.domain_randomization.draw`).
+
+    The physics branch comes from the source episode's recording; the visual branch is the
+    look this export's reset drew for ``slot``. Empty when neither was randomized.
+    """
+    draw = from_recorded(episode.data.get(DR_DRAW_KEY) or {})
+    manager = getattr(env, "_domain_rand_manager", None)
+    if manager is not None and manager.is_enabled:
+        draw["visual"] = manager.last_draw.get(slot, {})
+    return draw
+
+
 def replay_state_batches(
     env: Any,
     simulation_app: Any,
@@ -330,6 +345,9 @@ def replay_state_batches(
                     rendered_frames=lengths[slot], retained_frames=lengths[slot] - discard,
                 )) + "\n")
                 manifest.flush()
+                draw = episode_dr_draw(env, episodes[slot], slot)
+                if draw:
+                    append_lerobot_row(manifest_path.parents[1], output_id, draw)
                 saved += 1
     return saved
 
