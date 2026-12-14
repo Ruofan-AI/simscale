@@ -19,7 +19,7 @@ All records are frozen dataclasses in `simscale/robot/manipulator.py`. Each one 
 | | `closed_m` | `float`, metres |
 | `FingerSpec` | `key` | `str` |
 | | `path` | `str`, prim path relative to the default prim of the robot USD. Its last segment is the body name. |
-| | `keypoints_m` | `tuple[tuple[float, float, float], ...]`, at least 1, metres in the finger frame |
+| | `keypoints_m` | 3 points of `tuple[float, float, float]`, metres in the finger frame: the tip, then 2 base points. The tip differs from the midpoint of the base points, because the grasp code divides by that distance. |
 | `Manipulator` | `name` | `str`, the table key, such as `left_arm` |
 | | `side` | `Side` |
 | | `articulation` | `str`, a key of the articulation table |
@@ -76,7 +76,7 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 | B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each of the 430 sites that the T11 rules find on `origin/main` still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
-A prototype of the T11 rules below ran on `origin/main` at `d1d1146`. It found 430 sites in 34 files, and each of those files is in a work item list. This is `verified` by that run. On `origin/stack/21-drop-spec-side-accessors`, it found 160 sites in 29 files. Work item 001.8 adds the prototype as the T11 test.
+A prototype of the T11 rules below ran on `origin/main` at `d1d1146`. It found 430 sites in 34 files, and each of those files is in a work item list. This is `verified` by that run. On `origin/stack/21-drop-spec-side-accessors`, it found 159 sites in 29 files. Work item 001.8 adds the prototype as the T11 test.
 
 ## Chosen design and why
 
@@ -153,16 +153,17 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
    - the articulation names `left_arm` and `right_arm`, and the prim roots `LeftArm` and `RightArm`
    - the text `joint[1-6]`, which is a joint name pattern
 2. An attribute. This is an attribute access named `left_arm` or `right_arm`, such as `self.robot.right_arm`.
-3. A built name. This is a string constant in an f-string or a `+` expression that starts with `_arm` and has a boundary after it. `simscale/robot/manipulator.py` is exempt from this rule only, because it builds the data-file keys. A built name is also a string constant that ends with `joint` or `link_`, before a replacement field of an f-string. An example is `f"joint{i}"`. The same holds before a value that is not a constant in a `+` expression.
+3. A built name. This is a string constant in an f-string or a `+` expression that starts with `_arm` and has a boundary after it. A built name is also a string constant that ends with `joint` or `link_`, before a replacement field of an f-string. An example is `f"joint{i}"`. The same holds before a value that is not a constant in a `+` expression. `simscale/robot/manipulator.py` is exempt from this rule, because it builds the data-file keys.
 4. A width. This is an integer constant 6, 7, 12, 13, or 14. These cases are exempt:
    - a constant inside a keyword argument named `num_envs`, `figsize`, or `eef_subtask_constraint_tuple`
    - the upper bound 7 of a slice `3:7`, which selects the quaternion of a 7-value pose
    - a constant in a module-level assignment to a name in `NOT_WIDTHS`. The test holds `NOT_WIDTHS`, the pairs of file and name whose value is not a robot width. They are `PHYSX_BASE_DOF` in `simscale/envs/mimic/yam_mimic_env.py`, the PhysX floating-base offset, and `DAMPING_RETRIES` in `simscale/sysid/numerics.py`, the retry count of the fit.
 5. A literal. This is a list or tuple display of exactly 6, 7, 12, 13, or 14 numbers. It is also a subscript whose index is such a tuple, such as `np.r_[80, 80, 80, 40, 10, 10, 5, 5, 5, 1.5, 1.5, 1.5]`.
-6. An index. This is a subscript whose index is a tuple of 2 or more items. The source text of its value holds a vector word with a boundary. A local name assigned from such a text counts too. The subscript is a site when its last item, or a bound of it when it is a slice, is an integer constant. These cases change the rule:
+6. An index. This is a subscript whose index is a tuple of 2 or more items. The source text of its value holds a vector word with a boundary. A local name assigned from such a text counts too. The subscript is a site when its last item, or a bound of it when it is a slice, is an integer constant. A negative integer counts. These cases change the rule:
    - When the value text holds `limits`, the items between the first and the last count in place of the last item. The last item selects the lower or the upper limit.
+   - When the value text holds a vector word for bodies, the items between the first and the last count too. They select the body.
    - A value whose text ends in `.shape` is exempt.
-   - A last item `:3`, `0:3`, `3:`, or `3:7` is exempt, because it splits a 7-value pose into position and quaternion.
+   - A last item `:3`, `0:3`, `3:`, or `3:7` splits a 7-value pose into position and quaternion. It is exempt, unless the value text holds a vector word for joints, actions, or sysid.
    - The vector words for joints are `joint_pos`, `joint_vel`, `joint_acc`, `joint_effort`, and `arm_joint`.
    - The vector words for bodies are `body_pos`, `body_quat`, `body_pose`, `body_lin_vel`, `body_ang_vel`, `body_vel`, and `body_state`.
    - The vector words for actions are `action`, `actions`, `processed_actions`, and `state_history`.
@@ -170,13 +171,13 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 
 The root body `arm` is not a YAM name for kind 1, because it is also an English word in many docstrings. A path that names it, such as `arm/link_6`, still fails through `link_6`.
 
-Kind 6 skips a subscript with 1 index. On `origin/main`, 12 such subscripts have a constant index on a vector word. Each one selects a row, a time step, or a shape item, not a joint. This is `verified` with `ast`. An example is `joint_pos_des[0]` at `simscale/envs/mimic/yam_mimic_env.py:401`.
+Kind 6 skips a subscript with 1 index. On `origin/main`, each such subscript with a constant index on a vector word selects a row, a time step, or a shape item. None selects a joint. This is `verified` with `ast`. An example is `joint_pos_des[0]` at `simscale/envs/mimic/yam_mimic_env.py:401`.
 
 The test holds `PENDING`, the set of files that still have sites. The test fails when a file outside `PENDING` has a site. It also fails when a file in `PENDING` has no site. Work item 001.8 adds the test with the 34 files of the prototype run in `PENDING`. Work item 001.29 empties `PENDING`.
 
 The work items section names the item that removes each file. That item clears each remaining site of the file, docstrings included, and its estimate holds those lines. The prototype ran on each stack branch from `stack/03` to `stack/21`. The table gives each file to the item whose stack change clears its last site. A file that no stack change clears goes to an item that changes it for other reasons.
 
-The rules do not find each fixed width. For example, `plt.subplots(2, 3)` at `scripts/fit_sim_gains_isaaclab.py:160` makes 1 plot for each of 6 joints, and no rule reports it. Work item 001.15 changes it.
+The test finds these 6 kinds of site. It does not prove that no fixed position is left, because other code can hide one. An example is `plt.subplots(2, 3)` at `scripts/fit_sim_gains_isaaclab.py:160`, which makes 1 plot for each of 6 joints. Work item 001.15 changes it. Each work item removes each fixed position that it finds, also outside these kinds.
 
 A work item adds no site to a file outside `PENDING`. For example, `stack/12` writes `self.robot.left_arm` in `simscale/envs/tasks/hang_mug_on_tree_manager.py`, which has no site on `origin/main`. Work item 001.20 writes `self.robot.arm(Side.LEFT)` there.
 
@@ -189,7 +190,8 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 - The replay, LeRobot, demo, and Mimic generation checks turn the grasp clamp on, so the baseline runs the clamp code. Each other check keeps the clamp setting that its code has at `2daf695`.
 - Each check prints the Isaac Sim version and the GPU model. It passes its exit status to `SimulationApp.close`.
 - Each check except `check_robot_timing.py` and `check_yam_benchmark.py` compares its outputs with its golden files in `scripts/checks/data/golden/`. The tolerance is 0 for each value.
-- Each baseline work item writes its golden files with `--write-golden`. It does this at a commit where `simscale/` and `scripts/` equal `2daf695`, except `scripts/checks/`. A criterion of that item checks it. No later work item lists a golden file, so no later work item can change one.
+- Each baseline work item writes its golden files with `--write-golden`. `--write-golden` exits non-zero when `simscale/` or `scripts/` differ from `2daf695` outside `scripts/checks/`. So each golden file records the code of `2daf695`. No later work item lists a golden file, so no later work item can change one.
+- A work item that renames or deletes a function that a check calls also changes that check, and lists it. It never changes what the check compares.
 - Each golden file is binary, so it counts as zero lines.
 - Each check takes `--repeat`, which runs it twice and fails when the 2 runs differ in any value.
 - Each check asserts the `metersPerUnit` and the up axis of each layer that its stage uses, except anonymous layers. `check_common.py` holds the expected value of each layer. `gate_horizontal_bar.usd` and `gate_vertical_bar.usd` of the workstation expect 0.01 and Y. Each other layer expects 1.0 and Z. This is `verified` with `UsdGeom.GetStageMetersPerUnit` and `UsdGeom.GetStageUpAxis` on each layer of `yam.usd`, `cooking_pot_000000.usd`, `induction_cooktop_000000.usd`, and `workstation_table_collision.usda`.
@@ -202,7 +204,7 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 | `check_yam_demos.py` | `scripts/replay_data.py` in action mode on the vendored teleop demo of each of the 3 tasks, with LeRobot export. | Each value of each export. |
 | `check_yam_mimic.py` | `scripts/mimic/annotate_demos.py` on each vendored teleop demo, `scripts/mimic/generate_dataset.py` with 1 trial on each vendored annotated demo, and the single-env and batched IK of the pot Mimic env. | The subtask boundaries, each generated dataset, and each IK action. |
 | `check_yam_sysid.py` | `scripts/fit_sim_gains_isaaclab.py`: its `--test` recording, and a short fit on a recording of each YAM arm. | The fitted gains and the cost. |
-| `check_yam_viewports.py` | The camera viewports that `scripts/launch_follower.py` opens, so the check needs a display. A pot env reset with domain randomization, the material properties stage, `randomize_robot_arms`, and the robot tint on. | Each viewport renders at least 1 frame in each step. The set of prims that the properties stage and the tint change. The set holds both robot prim roots. |
+| `check_yam_viewports.py` | The camera viewports that `scripts/launch_follower.py` opens, so the check needs a display. A pot env reset with domain randomization, the material properties stage, `randomize_robot_arms`, and the robot tint on. | Each viewport renders at least 1 frame in each step. The set of prims under each robot prim root that the properties stage and the tint change. Each robot prim root has at least 1 such prim. |
 | `check_yam_teleop.py` | The teleop RPC server and the handlers of the portal server, called in-process. The targets are action sequence 0 of `pot_000000.npz`. The portal server binds its socket when it starts, and the check sends no data over it. | Each joint target and each joint position that the RPC returns. |
 | `check_yam_policy.py` | `PotProgram` through `YamActionChunkPolicy`, closed loop, for 1 episode on each of the 3 sequences. | Each action at each step. |
 | `check_robot_timing.py` | The YAM env, and an env for a copy of the YAM spec with `physics_dt_s` 0.001 and `decimation` 25. | The physics time step and the decimation of each running env. The YAM env gives 0.00833333333333 s and 4, and the copy gives 0.001 s and 25. These values come from prd T15 and T16. |
@@ -258,7 +260,6 @@ Files:
 | --- | --- | --- |
 | 001.1.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_replay.py --headless --repeat` |
 | 001.1.2 | The check passes against its golden files. | `uv run --locked python scripts/checks/check_yam_replay.py --headless` |
-| 001.1.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.2 LeRobot export check
 
@@ -276,7 +277,6 @@ Files:
 | --- | --- | --- |
 | 001.2.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_lerobot.py --headless --repeat` |
 | 001.2.2 | T13 and T14 pass. | `uv run --locked python scripts/checks/check_yam_lerobot.py --headless` |
-| 001.2.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.3 Demo data and demo replay check
 
@@ -295,7 +295,6 @@ Files:
 | --- | --- | --- |
 | 001.3.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_demos.py --headless --repeat` |
 | 001.3.2 | The check passes against its golden files. | `uv run --locked python scripts/checks/check_yam_demos.py --headless` |
-| 001.3.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.4 Mimic check
 
@@ -313,7 +312,6 @@ Files:
 | --- | --- | --- |
 | 001.4.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_mimic.py --headless --repeat` |
 | 001.4.2 | The check passes against its golden files. | `uv run --locked python scripts/checks/check_yam_mimic.py --headless` |
-| 001.4.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.5 Sysid and viewport checks
 
@@ -334,7 +332,6 @@ Files:
 | 001.5.1 | 2 sysid runs give equal values. | `uv run --locked python scripts/checks/check_yam_sysid.py --headless --repeat` |
 | 001.5.2 | The sysid check passes against its golden file. | `uv run --locked python scripts/checks/check_yam_sysid.py --headless` |
 | 001.5.3 | Each viewport renders at least 1 frame in each step, and the randomization targets match the golden file. | `uv run --locked python scripts/checks/check_yam_viewports.py` |
-| 001.5.4 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.6 Teleop and policy checks
 
@@ -354,7 +351,6 @@ Files:
 | --- | --- | --- |
 | 001.6.1 | 2 runs of each check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only teleop,policy --repeat` |
 | 001.6.2 | Both checks pass against their golden files. | `uv run --locked python scripts/checks/run_yam_baseline.py --only teleop,policy` |
-| 001.6.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.7 Overlay and benchmark checks
 
@@ -373,7 +369,6 @@ Files:
 | --- | --- | --- |
 | 001.7.1 | 2 runs of the overlay check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only overlays --repeat` |
 | 001.7.2 | Both checks pass. | `uv run --locked python scripts/checks/run_yam_baseline.py --only overlays,benchmark` |
-| 001.7.3 | The code under test equals `2daf695`, so the golden files record the baseline. | `git diff --quiet 2daf695 HEAD -- simscale scripts ':(exclude)scripts/checks'` |
 
 ### Work item 001.8 T11 test
 
@@ -509,7 +504,7 @@ Files:
 - `simscale/sysid/task_settings.py`
 - `README.md`
 
-`README.md:963` and `:967` call `robot.controller_gains(side)`. `stack/06` replaces it with `controller_gains(spec, articulation)` in `simscale/robot/yam/yam.py`, so this work item changes those lines.
+`README.md:963` calls `robot.controller_gains(side)`, and `:967` describes it. `stack/06` replaces it with `controller_gains(spec, articulation)` in `simscale/robot/yam/yam.py`, so this work item changes those lines.
 
 | ID | Criterion | Check |
 | --- | --- | --- |
@@ -555,7 +550,7 @@ Files:
 
 Branch: `task/001.17-robot-events`
 
-Estimate: 160, from `stack/09`, plus the docstring site that remains in `yam_bimanual_env_cfg.py`.
+Estimate: 160, from `stack/09`, plus the docstring site that remains in `yam_bimanual_env_cfg.py`. `stack/09` changes the order of the reset events, and resets 6 joints of each arm in place of 8. That changes the seeded object poses. This item keeps the order and the joints of the reset events at `2daf695`, so each check that resets an env matches its golden files.
 
 Files:
 
@@ -677,13 +672,14 @@ Files:
 
 Branch: `task/001.23-teleop-rpc-layout`
 
-Estimate: 186, from `stack/16`, plus the 3 docstring sites that remain in `teleop_server.py`.
+Estimate: 196, from `stack/16`, plus the 3 docstring sites that remain in `teleop_server.py`, plus 10 lines in the teleop check. `stack/16` replaces the RPC methods `get_left_joint_pos`, `get_right_joint_pos`, `get_left_gripper_pos`, and `get_right_gripper_pos` with `get_joint_pos` and `measured_action`. It also deletes the portal handler `_joint_positions`. The teleop check calls them, so this item moves the check to their replacements.
 
 Files:
 
 - `scripts/launch_follower.py`
 - `simscale/teleoperation/portal_server.py`
 - `simscale/teleoperation/teleop_server.py`
+- `scripts/checks/check_yam_teleop.py`
 - `tests/test_no_fixed_robot_names.py`
 
 | ID | Criterion | Check |
