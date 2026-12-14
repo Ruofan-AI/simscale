@@ -5,9 +5,10 @@ such as ``success`` and ``mimic_signals`` allow task-defined keys. Validation
 returns the resolved dictionary unchanged.
 """
 
+import math
 from typing import Any, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class _Strict(BaseModel):
@@ -138,6 +139,48 @@ class DomainRandomizationCfg(_Strict):
     lighting: LightingCfg
 
 
+# ---- Physics randomization ------------------------------------------
+
+def _ordered_range(value: tuple[float, float], *, positive: bool) -> tuple[float, float]:
+    lo, hi = value
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi or lo < 0 or (positive and lo == 0):
+        raise ValueError(f"expected an ordered {'positive' if positive else 'non-negative'} range, got {list(value)}")
+    return value
+
+
+class ObjectPhysicsRandomizationCfg(_Strict):
+    """Per-reset draws for one rigid task object: a mass scale and a friction coefficient."""
+    mass_scale: Optional[tuple[float, float]] = None  # times the object's configured mass
+    friction: Optional[tuple[float, float]] = None    # static = dynamic, on every collision shape
+
+    @field_validator("mass_scale")
+    @classmethod
+    def _mass_scale(cls, value):
+        return value if value is None else _ordered_range(value, positive=True)
+
+    @field_validator("friction")
+    @classmethod
+    def _friction(cls, value):
+        return value if value is None else _ordered_range(value, positive=False)
+
+
+class FingerPhysicsRandomizationCfg(_Strict):
+    """Per-reset finger-pad friction, drawn once per arm (static = dynamic)."""
+    friction: tuple[float, float]
+
+    @field_validator("friction")
+    @classmethod
+    def _friction(cls, value):
+        return _ordered_range(value, positive=False)
+
+
+class PhysicsRandomizationCfg(_Strict):
+    """Physics properties drawn at every reset and held for the episode."""
+    enabled: bool = False
+    objects: dict[str, ObjectPhysicsRandomizationCfg] = Field(default_factory=dict)
+    fingers: Optional[FingerPhysicsRandomizationCfg] = None
+
+
 # ---- Objects --------------------------------------------------------
 
 class ObjectRandomizationCfg(_Strict):
@@ -181,6 +224,8 @@ class ResolvedConfig(_Strict):
     # Present after a mode layer is applied (modes:[mode] in the YAML).
     enable_domain_randomization: Optional[bool] = None
     pose_schedule: Optional[dict[str, list[dict[str, Any]]]] = None
+    # Opt-in per task or mode; absent means no physics randomization.
+    physics_randomization: Optional[PhysicsRandomizationCfg] = None
 
     # Task-defined sections. The numeric blocks hold task-specific keys read by
     # name in the task code, so their key names are not fixed here.
@@ -230,6 +275,13 @@ def validate_resolved(config: dict, env_name: Optional[str] = None,
         raise ValueError(
             f"Invalid config for env_name={env_name!r}, mode={mode!r}:\n{e}"
         ) from None
+
+    unknown = set((config.get("physics_randomization") or {}).get("objects") or {}) - set(config.get("objects") or {})
+    if unknown:
+        raise ValueError(
+            f"physics_randomization.objects names {sorted(unknown)}, which are not task objects "
+            f"(env_name={env_name!r}, mode={mode!r})."
+        )
 
     for name, spec in (config.get("objects") or {}).items():
         rand = (spec or {}).get("randomization") or {}
