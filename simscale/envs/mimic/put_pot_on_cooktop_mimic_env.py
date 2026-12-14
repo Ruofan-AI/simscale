@@ -61,7 +61,7 @@ class PutPotOnCooktopMimicEnv(PutPotOnCooktopManager, YamMimicEnv):
             raise ValueError("right_motion_started_window_s must span >= 2 control steps")
         if self._right_motion_delta_m <= 0.0:
             raise ValueError("right_motion_started_delta_m must be > 0")
-        if self._post_release_replay_steps <= 0:
+        if signals["post_release_replay_s"] <= 0:
             raise ValueError("post_release_replay_s must be > 0")
 
         # Declared None before super().__init__ so attribute access is safe

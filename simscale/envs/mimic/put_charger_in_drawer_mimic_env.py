@@ -53,20 +53,20 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         """Initialize the bimanual mimic environment and its subtask latch tensors."""
         required_signal_keys = {
             "charger_lift_threshold_m",
-            "right_motion_started_window_frames",
+            "right_motion_started_window_s",
             "right_motion_started_delta_m",
             "left_placement_motion_delta_m",
             "left_gripper_release_delta_rad",
-            "left_post_release_replay_steps",
-            "drawer_closing_started_window_frames",
+            "left_post_release_replay_s",
+            "drawer_closing_started_window_s",
             "drawer_closing_started_delta_m",
             "right_gripper_release_delta_rad",
-            "right_post_release_replay_steps",
+            "right_post_release_replay_s",
         }
         signals = cfg.task_settings("mimic_signals", required=required_signal_keys)
         self._charger_lift_threshold_m = float(signals["charger_lift_threshold_m"])
-        self._right_motion_window_frames = int(
-            signals["right_motion_started_window_frames"]
+        self._right_motion_window_frames = cfg.control_steps(
+            signals["right_motion_started_window_s"]
         )
         self._right_motion_delta_m = float(signals["right_motion_started_delta_m"])
         self._left_placement_motion_delta_m = float(
@@ -75,11 +75,11 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         self._left_gripper_release_delta_rad = float(
             signals["left_gripper_release_delta_rad"]
         )
-        self._left_post_release_replay_steps = int(
-            signals["left_post_release_replay_steps"]
+        self._left_post_release_replay_steps = cfg.control_steps(
+            signals["left_post_release_replay_s"]
         )
-        self._drawer_closing_window_frames = int(
-            signals["drawer_closing_started_window_frames"]
+        self._drawer_closing_window_frames = cfg.control_steps(
+            signals["drawer_closing_started_window_s"]
         )
         self._drawer_closing_delta_m = float(
             signals["drawer_closing_started_delta_m"]
@@ -87,23 +87,23 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         self._right_gripper_release_delta_rad = float(
             signals["right_gripper_release_delta_rad"]
         )
-        self._right_post_release_replay_steps = int(
-            signals["right_post_release_replay_steps"]
+        self._right_post_release_replay_steps = cfg.control_steps(
+            signals["right_post_release_replay_s"]
         )
         if self._right_motion_window_frames < 2:
-            raise ValueError("right_motion_started_window_frames must be >= 2")
+            raise ValueError("right_motion_started_window_s must span >= 2 control steps")
         if self._left_gripper_release_delta_rad <= 0.0:
             raise ValueError("left_gripper_release_delta_rad must be > 0")
-        if self._left_post_release_replay_steps < 1:
-            raise ValueError("left_post_release_replay_steps must be >= 1")
+        if signals["left_post_release_replay_s"] <= 0:
+            raise ValueError("left_post_release_replay_s must be > 0")
         if self._drawer_closing_window_frames < 2:
-            raise ValueError("drawer_closing_started_window_frames must be >= 2")
+            raise ValueError("drawer_closing_started_window_s must span >= 2 control steps")
         if self._drawer_closing_delta_m <= 0.0:
             raise ValueError("drawer_closing_started_delta_m must be > 0")
         if self._right_gripper_release_delta_rad <= 0.0:
             raise ValueError("right_gripper_release_delta_rad must be > 0")
-        if self._right_post_release_replay_steps < 1:
-            raise ValueError("right_post_release_replay_steps must be >= 1")
+        if signals["right_post_release_replay_s"] <= 0:
+            raise ValueError("right_post_release_replay_s must be > 0")
         if self._left_placement_motion_delta_m <= 0.0:
             raise ValueError("left_placement_motion_delta_m must be > 0")
 

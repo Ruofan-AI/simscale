@@ -24,13 +24,11 @@ from isaaclab.utils import configclass
 
 from simscale.envs.tasks.hang_mug_on_tree_manager_cfg import HangMugOnTreeManagerEnvCfg
 
-# The rolling motion signal arrives one 30-frame window after the source left
-# arm begins moving. Targeting 1.5 s after the true onset therefore means 15
-# frames after the latched signal. The generated transition itself lasts 1 s.
-LEFT_TREE_TARGET_AFTER_ONSET_STEPS = 45
-# Construction default; the task factory adjusts this from the resolved signal window.
-LEFT_TREE_TARGET_AFTER_SIGNAL_STEPS = 15
-LEFT_TREE_INTERPOLATION_STEPS = 30
+# The rolling motion signal arrives one detector window after the source left
+# arm begins moving. Targeting 1.5 s after the true onset therefore means 1.5 s
+# minus that window after the latched signal. The generated transition itself lasts 1 s.
+LEFT_TREE_TARGET_AFTER_ONSET_S = 1.5
+LEFT_TREE_INTERPOLATION_S = 1.0
 
 
 @configclass
@@ -75,41 +73,63 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
         self.datagen_config.generation_interpolate_from_last_target_pose = True
         self.datagen_config.seed = 1
 
+    def configure_resolved_task_config(self, cfg_yaml: dict) -> None:
+        """Build the subtasks once the robot has set the control rate.
+
+        Offsets and interpolation lengths count control steps, so they are written in
+        seconds and converted at the robot's rate (YAM 30 Hz, OpenArm 40 Hz). The
+        tree-approach source offset subtracts the configured motion-detector window.
+        """
+        steps = self.control_steps
+        tree_window = steps(cfg_yaml["mimic_signals"]["left_tree_motion_started_window_s"])
+        if tree_window < 2:
+            raise ValueError("left_tree_motion_started_window_s must span >= 2 control steps")
+        pregrasp_lead = steps(2.5)
+        initial_pose_commands = steps(1.0)
+        pregrasp_commands = steps(1.5)
+        handover_joint_commands = steps(3.0)
+        handover_commands = steps(0.83)
+        left_rest_commands = steps(0.33)
+        right_initial_rest_commands = steps(1.5)
+        right_rest_commands = steps(1.67)
+        final_commands = steps(1.5)
+
         left_subtasks = []
 
         # L0: Reproduce only the source demonstration's actual initial left-arm
         # pose in the fixed/world frame. The bookkeeping boundary makes L1 begin
-        # exactly 75 source frames (2.5 s) before left_grasping; none of the source
+        # exactly pregrasp_lead (2.5 s) before left_grasping; none of the source
         # waiting motion between frame zero and that boundary is replayed. There
-        # are 29 intermediate targets plus the endpoint: exactly 30 commands.
+        # are initial_pose_commands - 1 intermediate targets plus the endpoint: 1 s.
         left_subtasks.append(
             MugSubTaskConfig(
                 object_ref="fixed_ref",
                 subtask_term_signal="left_grasping",
                 first_subtask_start_offset_range=(0, 0),
                 # The data-pool boundary is one past the first true signal
-                # frame, so -76 makes the following subtask start at grasp-75.
-                subtask_term_offset_range=(-76, -76),
+                # frame, so one more step makes the following subtask start at
+                # grasp - pregrasp_lead.
+                subtask_term_offset_range=(-(pregrasp_lead + 1), -(pregrasp_lead + 1)),
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=29,
+                num_interpolation_steps=initial_pose_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_initial_pose_only=True,
-                description="Left arm interpolates for exactly 30 commands to the source demo's initial world-frame EEF pose",
+                description=f"Left arm interpolates for exactly {initial_pose_commands} commands to the source demo's initial world-frame EEF pose",
             )
         )
 
         # L1: Its source interval begins exactly 2.5 seconds before grasp because
-        # L0's boundary becomes this subtask's start. Interpolate for 45 commands
+        # L0's boundary becomes this subtask's start. Interpolate for 1.5 s
         # from the demonstrated initial pose to that transformed mug-relative
         # pre-grasp pose, then faithfully replay approach, grasp, and lift.
         left_subtasks.append(
             SubTaskConfig(
                 object_ref="mug",
                 subtask_term_signal="mug_transported",
-                subtask_term_offset_range=(5, 10),
+                subtask_term_offset_range=(steps(0.17), steps(0.33)),
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={
                     "nn_k": 2,
@@ -117,11 +137,11 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0009,
-                # 44 intermediate targets plus the source endpoint = 45 commands (1.5 s).
-                num_interpolation_steps=44,
+                # pregrasp_commands - 1 intermediate targets plus the source endpoint (1.5 s).
+                num_interpolation_steps=pregrasp_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
-                description="Left arm interpolates for exactly 45 commands to the mug-relative pose 2.5 s before grasp, then replays approach, grasp, and lift",
+                description=f"Left arm interpolates for exactly {pregrasp_commands} commands to the mug-relative pose 2.5 s before grasp, then replays approach, grasp, and lift",
             )
         )
 
@@ -129,8 +149,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
         # demonstrated left-arm pose at the instant right handover motion is detected.
         # The source protocol keeps the left arm stationary at the handover pose while
         # the right arm begins moving, so the detector's one-second latency does not
-        # change this target. 89 intermediate commands + endpoint = exactly 90
-        # commands (3 s at 30 Hz), all bypassing IK.
+        # change this target. handover_joint_commands - 1 intermediate commands +
+        # endpoint = exactly 3 s, all bypassing IK.
         left_subtasks.append(
             MugSubTaskConfig(
                 object_ref="fixed_ref",
@@ -139,21 +159,21 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=89,
+                num_interpolation_steps=handover_joint_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=90,
+                source_joint_interpolation_commands=handover_joint_commands,
                 source_target_signal="right_handover_motion_started",
-                description="Left arm interpolates for exactly 90 commands to the actual source joints at the detected right-handover-motion frame",
+                description=f"Left arm interpolates for exactly {handover_joint_commands} commands to the actual source joints at the detected right-handover-motion frame",
             )
         )
 
         # L3: Mug-relative hold and release, coordinated with right R2. It begins at
         # exactly right_handover_motion_started, the same source frame targeted by
         # L2, so the left arm never rewinds into the detector's preceding window.
-        # Both coordinated arms use the same 25-command live-EEF interpolation so
+        # Both coordinated arms use the same 0.83 s live-EEF interpolation so
         # their waypoint streams remain synchronized; for the left this is a smooth
         # re-anchoring/hold while the right performs the meaningful approach.
         left_subtasks.append(
@@ -168,8 +188,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0,
-                # Mimic's setting is one below executed commands: 24 gives 25 commands.
-                num_interpolation_steps=24,
+                # Mimic's setting is one below executed commands.
+                num_interpolation_steps=handover_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
@@ -195,7 +215,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0009,
-                num_interpolation_steps=10,
+                num_interpolation_steps=steps(0.33),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 description="Left arm replays its mug-relative retreat through the detected onset of right-arm retreat",
@@ -204,8 +224,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
 
         # L5: After the mug-relative retreat, reproduce the exact left
         # joint pose from the source frame where the right arm starts retreating.
-        # That frame is the demonstrated left rest pose. Nine intermediate commands
-        # plus the endpoint give 10 commands (0.33 s at 30 Hz).
+        # That frame is the demonstrated left rest pose. left_rest_commands - 1
+        # intermediate commands plus the endpoint give 0.33 s.
         left_subtasks.append(
             MugSubTaskConfig(
                 object_ref="fixed_ref",
@@ -217,14 +237,14 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=9,
+                num_interpolation_steps=left_rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=10,
+                source_joint_interpolation_commands=left_rest_commands,
                 source_target_signal="right_retreat_started",
-                description="Left arm interpolates for exactly 10 commands to its actual source rest joints at right-retreat onset",
+                description=f"Left arm interpolates for exactly {left_rest_commands} commands to its actual source rest joints at right-retreat onset",
             )
         )
 
@@ -256,8 +276,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
 
         # L7: In one second, transform from the live left-rest pose to the
         # tree-relative source pose 1.5 seconds after true left-tree motion onset.
-        # The detector itself is delayed by its one-second rolling window, hence
-        # the +15-frame offset from left_tree_motion_started. Then replay the
+        # The detector itself is delayed by its rolling window, hence the offset
+        # of 1.5 s minus that window from left_tree_motion_started. Then replay the
         # remaining tree-relative source motion through right_motion_started.
         # The right arm is held at exact rest throughout. L8 uses a distinct
         # one-step signal because consecutive raw termination signals must increase.
@@ -273,12 +293,12 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 1.0,
                 },
                 action_noise=0.0018,
-                num_interpolation_steps=LEFT_TREE_INTERPOLATION_STEPS,
+                num_interpolation_steps=steps(LEFT_TREE_INTERPOLATION_S),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
                 source_start_signal="left_tree_motion_started",
-                source_start_signal_offset_steps=LEFT_TREE_TARGET_AFTER_SIGNAL_STEPS,
+                source_start_signal_offset_steps=steps(LEFT_TREE_TARGET_AFTER_ONSET_S) - tree_window,
                 description="Left arm interpolates for 1 s to the tree-relative pose 1.5 s after source motion begins, then replays in the tree frame",
             )
         )
@@ -323,8 +343,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
         # L10: After the right arm releases and finishes its post-hang backward
         # replay, interpolate both arms concurrently to their exact demonstrated
         # final joints. This arm is held at its exact L9 target by SEQ(R8->L10)
-        # until the shared post-hang gate opens. 44 intermediate commands plus the
-        # endpoint give exactly 45 commands (1.5 s).
+        # until the shared post-hang gate opens. final_commands - 1 intermediate
+        # commands plus the endpoint give exactly 1.5 s.
         left_subtasks.append(
             MugSubTaskConfig(
                 object_ref="fixed_ref",
@@ -333,13 +353,13 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=final_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
-                description="Left arm interpolates for exactly 45 commands to its final source joints after right post-hang retreat",
+                source_joint_interpolation_commands=final_commands,
+                description=f"Left arm interpolates for exactly {final_commands} commands to its final source joints after right post-hang retreat",
             )
         )
 
@@ -358,12 +378,12 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=right_initial_rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
+                source_joint_interpolation_commands=right_initial_rest_commands,
                 description="Right arm acquires the exact source rest joints during left pickup",
             )
         )
@@ -393,7 +413,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
         # left_released. Dynamically skip to the nearest transformed handover
         # source waypoint whose right wrist is above the live wrist, preventing an
         # initial downward move. Starting both coordinated arms at that source frame
-        # and using the same 25-command interpolation keeps their streams aligned.
+        # and using the same 0.83 s interpolation keeps their streams aligned.
         right_subtasks.append(
             MugSubTaskConfig(
                 object_ref="mug",
@@ -406,8 +426,8 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                     "rot_weight": 5.0,
                 },
                 action_noise=0.0,
-                # Mimic's setting is one below executed commands: 24 gives 25 commands.
-                num_interpolation_steps=24,
+                # Mimic's setting is one below executed commands.
+                num_interpolation_steps=handover_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
@@ -439,7 +459,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
             )
         )
 
-        # R4: Once left L5 has completed, interpolate for exactly 50 commands to the
+        # R4: Once left L5 has completed, interpolate for exactly 1.67 s to the
         # demonstrated right joints at left-tree-motion onset. This is the right rest
         # pose while holding the mug. R5 ends on a distinct one-step gate signal.
         right_subtasks.append(
@@ -450,14 +470,14 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=49,
+                num_interpolation_steps=right_rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=50,
+                source_joint_interpolation_commands=right_rest_commands,
                 source_target_signal="left_tree_motion_started",
-                description="Right arm interpolates for exactly 50 commands to its actual source rest joints while holding the mug",
+                description=f"Right arm interpolates for exactly {right_rest_commands} commands to its actual source rest joints while holding the mug",
             )
         )
 
@@ -498,7 +518,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
         )
 
         # R7: Tree-relative approach, hang, release, and 0.5 s post-hang arm-away
-        # replay. Use 25 standard Cartesian interpolation steps when entering the
+        # replay. Use 0.83 s of standard Cartesian interpolation when entering the
         # tree frame. SEQ(L8->R7) keeps its first target frozen until the left tree
         # approach and one-command completion gate have finished.
         right_subtasks.append(
@@ -510,7 +530,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={"nn_k": 2, "pos_weight": 3.0, "rot_weight": 3.0},
                 action_noise=0.0018,
-                num_interpolation_steps=25,
+                num_interpolation_steps=steps(0.83),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
@@ -538,7 +558,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
 
         # R9: R8 completes only after the release and 0.5 s tree-relative backward
         # replay. Then interpolate to the exact demonstrated final right-arm joints
-        # with the same 45-command (1.5 s) duration as left L10.
+        # with the same 1.5 s duration as left L10.
         right_subtasks.append(
             MugSubTaskConfig(
                 object_ref="fixed_ref",
@@ -547,13 +567,13 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=final_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
-                description="Right arm interpolates for exactly 45 commands to its final source joints after post-hang retreat",
+                source_joint_interpolation_commands=final_commands,
+                description=f"Right arm interpolates for exactly {final_commands} commands to its final source joints after post-hang retreat",
             )
         )
 
@@ -574,7 +594,7 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
                 coordination_synchronize_start=True,
             ),
             # Right R4 holds the live handover pose until left L5 has completed the
-            # exact 10-command left-rest interpolation.
+            # exact 0.33 s left-rest interpolation.
             SubTaskConstraintConfig(
                 eef_subtask_constraint_tuple=[("left_arm", 5), ("right_arm", 4)],
                 constraint_type=SubTaskConstraintType.SEQUENTIAL,
@@ -605,27 +625,14 @@ class HangMugOnTreeMimicEnvCfg(HangMugOnTreeManagerEnvCfg, MimicEnvCfg):
               f"-> left_tree_approach_gate_done -> mug_hung -> post_hang_arm_away_done "
               f"-> post_hang_gate_done")
         print(f"  - Left arm:  {len(left_subtasks)} subtasks "
-              f"(initial-world[30cmd], pregrasp[45cmd@grasp-75]+grasp+lift, "
-              f"handover-joints[90cmd], handover, retract, "
-              f"left-rest-joints[10cmd], left-rest-hold, tree-approach, "
-              f"tree-approach-gate, exact-static-hold, final-joints[45cmd])")
+              f"(initial-world[{initial_pose_commands}cmd], "
+              f"pregrasp[{pregrasp_commands}cmd@grasp-{pregrasp_lead}]+grasp+lift, "
+              f"handover-joints[{handover_joint_commands}cmd], handover, retract, "
+              f"left-rest-joints[{left_rest_commands}cmd], left-rest-hold, tree-approach, "
+              f"tree-approach-gate, exact-static-hold, final-joints[{final_commands}cmd])")
         print(f"  - Right arm: {len(right_subtasks)} subtasks "
               f"(initial-rest, handover-gate, handover, live-hold, "
-              f"right-rest-joints[50cmd], right-rest-gate, right-rest-hold, "
-              f"tree-hang, post-hang-gate, final-joints[45cmd])")
+              f"right-rest-joints[{right_rest_commands}cmd], right-rest-gate, right-rest-hold, "
+              f"tree-hang, post-hang-gate, final-joints[{final_commands}cmd])")
         print("  - Constraints: SEQ(L2->R1), COORD(L3<->R2), SEQ(L5->R4), "
               "SEQ(R5->L7), SEQ(L8->R7), SEQ(R8->L10)")
-
-    def configure_resolved_task_config(self, cfg_yaml: dict) -> None:
-        """Keep the tree-approach source offset aligned with its motion detector.
-
-        The target remains 45 source frames after the true motion onset. The
-        detector latches after its configured window, so an override of that
-        window must also change the source-frame offset used by generation.
-        """
-        window = cfg_yaml["mimic_signals"]["left_tree_motion_started_window_frames"]
-        if window < 2 or int(window) != window:
-            raise ValueError("left_tree_motion_started_window_frames must be an integer >= 2")
-        for subtask in self.subtask_configs["left_arm"]:
-            if getattr(subtask, "source_start_signal", None) == "left_tree_motion_started":
-                subtask.source_start_signal_offset_steps = LEFT_TREE_TARGET_AFTER_ONSET_STEPS - int(window)

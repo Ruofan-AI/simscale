@@ -46,28 +46,29 @@ class HangMugOnTreeMimicEnv(HangMugOnTreeManager, YamMimicEnv):
     def __init__(self, cfg, **kwargs):
         """Initialize the bimanual mimic environment."""
         signals = cfg.task_settings("mimic_signals", required=(
-            "right_handover_motion_started_window_frames", "right_handover_motion_started_delta_m",
-            "right_retreat_started_window_frames", "right_retreat_started_delta_m",
-            "left_tree_motion_started_window_frames", "left_tree_motion_started_delta_m",
-            "right_motion_started_window_frames", "right_motion_started_delta_m",
-            "post_hang_arm_away_delay",
+            "right_handover_motion_started_window_s", "right_handover_motion_started_delta_m",
+            "right_retreat_started_window_s", "right_retreat_started_delta_m",
+            "left_tree_motion_started_window_s", "left_tree_motion_started_delta_m",
+            "right_motion_started_window_s", "right_motion_started_delta_m",
+            "post_hang_arm_away_delay_s",
         ))
-        self._right_handover_window_frames = int(signals["right_handover_motion_started_window_frames"])
+        self._right_handover_window_frames = cfg.control_steps(signals["right_handover_motion_started_window_s"])
         self._right_handover_delta_m = float(signals["right_handover_motion_started_delta_m"])
-        self._right_retreat_window_frames = int(signals["right_retreat_started_window_frames"])
+        self._right_retreat_window_frames = cfg.control_steps(signals["right_retreat_started_window_s"])
         self._right_retreat_delta_m = float(signals["right_retreat_started_delta_m"])
-        self._left_tree_window_frames = int(signals["left_tree_motion_started_window_frames"])
+        self._left_tree_window_frames = cfg.control_steps(signals["left_tree_motion_started_window_s"])
         self._left_tree_delta_m = float(signals["left_tree_motion_started_delta_m"])
-        self._right_motion_window_frames = int(signals["right_motion_started_window_frames"])
+        self._right_motion_window_frames = cfg.control_steps(signals["right_motion_started_window_s"])
         self._right_motion_delta_m = float(signals["right_motion_started_delta_m"])
-        self._post_hang_arm_away_delay = int(signals["post_hang_arm_away_delay"])
+        arm_away_delay_s = signals["post_hang_arm_away_delay_s"]
+        self._post_hang_arm_away_delay = cfg.control_steps(arm_away_delay_s) if arm_away_delay_s > 0 else 0
         for name, value in signals.items():
-            if name.endswith("window_frames") and (value < 2 or int(value) != value):
-                raise ValueError(f"{name} must be an integer >= 2")
+            if name.endswith("window_s") and cfg.control_steps(value) < 2:
+                raise ValueError(f"{name} must span >= 2 control steps")
             if name.endswith("delta_m") and value <= 0:
                 raise ValueError(f"{name} must be > 0")
-        if self._post_hang_arm_away_delay < 0:
-            raise ValueError("post_hang_arm_away_delay must be >= 0")
+        if arm_away_delay_s < 0:
+            raise ValueError("post_hang_arm_away_delay_s must be >= 0")
         mimic_utils.hold_sequential_constraint_at_zero()
         mimic_utils.enable_endpoint_only_subtasks()
         mimic_utils.enable_source_joint_subtasks()

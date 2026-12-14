@@ -121,17 +121,17 @@ grasp_assist:
 
 # ---- MimicGen subtask signals ---------------------------------------
 # Motion signals use link_6 and are evaluated only after the preceding phase
-# has latched. A 30-frame window is 1 s at the 30 Hz source control rate.
+# has latched. Windows are in seconds and become control steps at the robot's rate.
 mimic_signals:
   right_handover_motion_started_delta_m: 0.04   # Euclidean right link_6 displacement after mug lift
-  right_handover_motion_started_window_frames: 30
+  right_handover_motion_started_window_s: 1.0
   right_retreat_started_delta_m: 0.02           # Euclidean right link_6 displacement after handover
-  right_retreat_started_window_frames: 30
+  right_retreat_started_window_s: 1.0
   left_tree_motion_started_delta_m: 0.02        # Euclidean left link_6 displacement after right retreat
-  left_tree_motion_started_window_frames: 30
+  left_tree_motion_started_window_s: 1.0
   right_motion_started_delta_m: 0.01            # forward (+X) right link_6 displacement toward tree
-  right_motion_started_window_frames: 30
-  post_hang_arm_away_delay: 15                  # steps (0.5 s)
+  right_motion_started_window_s: 1.0
+  post_hang_arm_away_delay_s: 0.5
 
 # Example: variant settings apply only to the named Gymnasium ID.
 # Add the ID to env_names before enabling this block.

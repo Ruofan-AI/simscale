@@ -84,12 +84,12 @@ mimic_signals:
   # Detect the first right-arm cabinet approach from right link_6 motion. The
   # detector is armed only after charger lift. Left-arm motion is deliberately not
   # part of this signal; source collection determines the desired left rest pose.
-  right_motion_started_window_frames: 30   # steps (1 s) rolling onset window
+  right_motion_started_window_s: 1.0       # rolling onset window
   right_motion_started_delta_m: 0.04       # m, direction-independent right link_6 displacement
   # Detect the source demo's first purposeful left-arm placement motion after
   # drawer_opened. It marks where active replay begins; the generated trajectory
-  # first interpolates to the source pose 15 frames before gripper release, then
-  # continues replay at the immediately following source frame.
+  # interpolates for 0.5 s to the nearest forward cabinet-relative source waypoint
+  # after it, then replays through gripper release.
   left_placement_motion_delta_m: 0.02       # m from left link_6 pose at drawer opening
   # A release begins when the absolute left-gripper command moves in the opening
   # (negative) direction by at least this amount in one control step. Detection is
@@ -97,17 +97,17 @@ mimic_signals:
   left_gripper_release_delta_rad: 0.001  # Linear finger travel in meters despite the key suffix.
   # Keep replaying the demonstrated left-arm retreat in the cabinet frame for one
   # second after release, then return in joint space to the source rest pose.
-  left_post_release_replay_steps: 30       # steps (1 s at 30 Hz)
+  left_post_release_replay_s: 1.0
   # Detect the beginning of purposeful drawer closing after charger placement.
   # Across the rolling window, any dynamically discovered drawer prismatic joint
   # may trigger the signal; no drawer name or semantic sidecar is required.
-  drawer_closing_started_window_frames: 30 # steps (1 s at 30 Hz)
+  drawer_closing_started_window_s: 1.0     # rolling window
   drawer_closing_started_delta_m: 0.01     # m closed by one drawer over the window
   # The right release signal uses the same first-opening-command convention. Keep
-  # replaying the final cabinet-relative subtask for 30 source steps after it, then
+  # replaying the final cabinet-relative subtask for 1 s after it, then
   # transition in joint space to the demonstrated final right-arm joints.
   right_gripper_release_delta_rad: 0.001  # Linear finger travel in meters.
-  right_post_release_replay_steps: 30      # steps (1 s at 30 Hz)
+  right_post_release_replay_s: 1.0
 
 # ---- Runtime grasp assists ------------------------------------------
 # Attach the right gripper to the grasped drawer body while it holds the handle.

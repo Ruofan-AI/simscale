@@ -66,24 +66,41 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         self.datagen_config.generation_interpolate_from_last_target_pose = True
         self.datagen_config.seed = 1
 
+    def configure_resolved_task_config(self, cfg_yaml: dict) -> None:
+        """Apply the cabinet settings, then build the subtasks at the robot's control rate.
+
+        Offsets and interpolation lengths count control steps, so they are written in
+        seconds and converted at the robot's rate (YAM 30 Hz, OpenArm 40 Hz).
+        """
+        super().configure_resolved_task_config(cfg_yaml)
+        steps = self.control_steps
+        pregrasp_lead = steps(2.5)
+        rest_commands = steps(1.5)
+        observation_commands = steps(0.5)
+        placement_commands = steps(0.5)
+        end_rest_commands = steps(2.0)
+        right_rest_commands = steps(1.0)
+        right_start_offset = steps(0.5)
+        final_commands = steps(1.5)
+
         left_subtasks = []
 
         # L0: Retain only the source demo's actual initial left EEF pose. The
-        # nominal boundary is exactly 75 source frames before left_grasping, which
+        # nominal boundary is exactly pregrasp_lead (2.5 s) before left_grasping, which
         # makes L1 start there, but no source target frames in that interval are
-        # replayed. The 30-step setting yields 31 commands including the endpoint.
+        # replayed. The 1 s setting yields one more command for the endpoint.
         left_subtasks.append(
             CabinetSubTaskConfig(
                 object_ref="fixed_ref",
                 subtask_term_signal="left_grasping",
                 first_subtask_start_offset_range=(0, 0),
                 # The data-pool termination boundary is one-past the first true
-                # signal frame, so -76 selects grasp_frame - 75 exactly.
-                subtask_term_offset_range=(-76, -76),
+                # signal frame, so one more step selects grasp_frame - pregrasp_lead exactly.
+                subtask_term_offset_range=(-(pregrasp_lead + 1), -(pregrasp_lead + 1)),
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=30,
+                num_interpolation_steps=steps(1.0),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_initial_pose_only=True,
@@ -93,8 +110,8 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
 
         # L1: Directly interpolate from the demonstrated initial pose to the live
         # charger-transformed source target exactly 2.5 s before grasp, then replay
-        # approach + grasp + lift in charger frame. The configured 60 interpolation
-        # steps yield 61 commands including the endpoint (about 2.03 s at 30 Hz).
+        # approach + grasp + lift in charger frame. The configured 2 s of interpolation
+        # steps yield one more command for the endpoint.
         # offset=(0,0) is tight because
         # charger_in_drawer_xy can fire only 3-5 frames after charger_lifted in
         # some demos; a wider offset violates the L1->L2 sanity check.
@@ -110,17 +127,17 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                     "rot_weight": 5.0,
                 },
                 action_noise=0.003,
-                num_interpolation_steps=60,
+                num_interpolation_steps=steps(2.0),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
-                description="Left arm uses 60 interpolation steps to reach the charger-relative source pose 2.5 s before grasp, then replays approach + grasp + lift in charger frame",
+                description=f"Left arm uses {steps(2.0)} interpolation steps to reach the charger-relative source pose 2.5 s before grasp, then replays approach + grasp + lift in charger frame",
             )
         )
 
         # L2: Ignore the source return-to-rest motion and move directly to the
         # task's canonical observation-rest joints. The one-step causal source
         # boundary exists only to keep this subtask distinct from L3; endpoint-only
-        # discards that source EEF motion. EEF IK is bypassed for all 45 commands.
+        # discards that source EEF motion. EEF IK is bypassed for every command.
         left_subtasks.append(
             CabinetSubTaskConfig(
                 object_ref="fixed_ref",
@@ -129,13 +146,13 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                # 44 intermediate commands + endpoint = 45 commands = 1.5 s.
-                num_interpolation_steps=44,
+                # rest_commands - 1 intermediate commands + endpoint = 1.5 s.
+                num_interpolation_steps=rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
+                source_joint_interpolation_commands=rest_commands,
                 fixed_joint_target=(0.0, 0.0, 0.17453292519943295, 0.0, 0.0, 0.0),
                 description="Left arm interpolates for exactly 1.5 s to canonical rest joints [0, 0, 10deg, 0, 0, 0]",
             )
@@ -144,7 +161,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         # L3: Precompute the source post-pick observation motion in the current
         # cabinet frame. Among its transformed waypoints, choose the Cartesian
         # position nearest to the live link_6 pose reached by L2. Interpolate there
-        # for 15 commands (0.5 s), then replay through right-motion onset. This
+        # for 0.5 s, then replay through right-motion onset. This
         # reproduces the source's downward-looking observation pose without its
         # source-specific return-to-rest path.
         left_subtasks.append(
@@ -164,8 +181,8 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                     "rot_weight": 2.0,
                 },
                 action_noise=0.003,
-                # 14 intermediate commands + endpoint = 15 commands = 0.5 s.
-                num_interpolation_steps=14,
+                # observation_commands - 1 intermediate commands + endpoint = 0.5 s.
+                num_interpolation_steps=observation_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
@@ -218,18 +235,18 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                     "rot_weight": 2.0,
                 },
                 action_noise=0.003,
-                # MimicGen adds the endpoint to this count: 14 + endpoint = 15
-                # commands, exactly 0.5 s at the 30 Hz control rate.
-                num_interpolation_steps=14,
+                # MimicGen adds the endpoint to this count: placement_commands - 1
+                # + endpoint = exactly 0.5 s.
+                num_interpolation_steps=placement_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
-                description="Left arm interpolates for exactly 15 commands from its live held pose to the nearest forward cabinet-relative placement waypoint, then replays through release",
+                description=f"Left arm interpolates for exactly {placement_commands} commands from its live held pose to the nearest forward cabinet-relative placement waypoint, then replays through release",
             )
         )
 
         # L6: Continue from the source frame immediately after the gripper-opening
-        # frame consumed by L5 and replay exactly 30 post-release source steps in
+        # frame consumed by L5 and replay exactly 1 s of post-release source steps in
         # cabinet frame. No redirected start or interpolation is needed.
         left_subtasks.append(
             CabinetSubTaskConfig(
@@ -252,7 +269,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
 
         # L7: Return in joint space to the left-arm pose at the source demo's first
         # drawer_closed frame. MimicGen adds the endpoint to the interpolation count,
-        # so 59 intermediate steps + endpoint = 60 commands = exactly 2 s at 30 Hz.
+        # so end_rest_commands - 1 intermediate steps + endpoint = exactly 2 s.
         # This is the last left subtask; after it finishes, MimicGen repeats its final
         # waypoint while the right arm completes, preserving the exact rest joints.
         left_subtasks.append(
@@ -262,15 +279,15 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=59,
+                num_interpolation_steps=end_rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=60,
+                source_joint_interpolation_commands=end_rest_commands,
                 source_target_signal="drawer_closed",
                 source_target_signal_offset_steps=0,
-                description="Left arm interpolates for exactly 60 commands to its actual source joints at drawer_closed, then holds that end rest pose",
+                description=f"Left arm interpolates for exactly {end_rest_commands} commands to its actual source joints at drawer_closed, then holds that end rest pose",
             )
         )
 
@@ -291,14 +308,14 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                # 29 intermediate steps + endpoint = exactly 30 commands (1 s).
-                num_interpolation_steps=29,
+                # right_rest_commands - 1 intermediate steps + endpoint = exactly 1 s.
+                num_interpolation_steps=right_rest_commands - 1,
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=30,
-                description="Right arm interpolates for exactly 30 commands to its actual source rest joints at charger_lifted",
+                source_joint_interpolation_commands=right_rest_commands,
+                description=f"Right arm interpolates for exactly {right_rest_commands} commands to its actual source rest joints at charger_lifted",
             )
         )
 
@@ -325,12 +342,12 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         )
 
         # R2: Cabinet-frame approach + grasp + complete drawer-pull. Skip the source
-        # motion through right_motion_started+14 and transition directly to the
+        # motion before that pose and transition directly to the
         # source pose 0.5 s after right_motion_started. Do not stop at drawer_opened,
         # which is merely the 5 cm task threshold: replay continues until the source
         # left arm begins its placement motion, the demonstrated handoff after the
         # right arm has fully opened the drawer. The zero end offset prevents source
-        # wait frames from leaking across that handoff. The 30-step transition begins
+        # wait frames from leaking across that handoff. The 1 s transition begins
         # only after R1 unlocks and is seeded from the live EEF pose held by the right
         # arm, not R1's otherwise-stale Cartesian metadata.
         right_subtasks.append(
@@ -345,12 +362,12 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                     "rot_weight": 2.0,
                 },
                 action_noise=0.003,
-                num_interpolation_steps=30,
+                num_interpolation_steps=steps(1.0),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
                 source_start_signal="right_motion_started",
-                source_start_signal_offset_steps=15,
+                source_start_signal_offset_steps=right_start_offset,
                 description="Right arm transitions from its live held pose to right_motion_started+0.5 s, then replays approach + grasp + the complete source drawer-pull through left-placement onset in cabinet frame",
             )
         )
@@ -363,7 +380,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
             CabinetSubTaskConfig(
                 object_ref="cabinet",
                 subtask_term_signal="charger_placed",
-                subtask_term_offset_range=(0, 5),
+                subtask_term_offset_range=(0, steps(0.17)),
                 selection_strategy="nearest_neighbor_object",
                 selection_strategy_kwargs={
                     "nn_k": 2,
@@ -398,7 +415,7 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                     "rot_weight": 3.0,
                 },
                 action_noise=0.003,
-                num_interpolation_steps=5,
+                num_interpolation_steps=steps(0.17),
                 num_fixed_steps=0,
                 apply_noise_during_interpolation=False,
                 interpolate_from_current_eef=True,
@@ -409,9 +426,9 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         )
 
         # R5: Reproduce the source demo's final actual six-joint pose exactly.
-        # MimicGen's interpolation count excludes its endpoint, so 44 intermediate
-        # steps plus the endpoint produce exactly 45 interpolation commands = 1.5 s
-        # at 30 Hz. One target hold follows because the LeRobot recorder drops the
+        # MimicGen's interpolation count excludes its endpoint, so final_commands - 1
+        # intermediate steps plus the endpoint produce exactly 1.5 s of interpolation
+        # commands. One target hold follows because the LeRobot recorder drops the
         # final episode action; both simulation and the saved dataset then retain q.
         right_subtasks.append(
             CabinetSubTaskConfig(
@@ -420,13 +437,13 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
                 selection_strategy="random",
                 selection_strategy_kwargs={},
                 action_noise=0.0,
-                num_interpolation_steps=44,
+                num_interpolation_steps=final_commands - 1,
                 num_fixed_steps=1,
                 apply_noise_during_interpolation=False,
                 source_endpoint_only=True,
                 source_joint_mode="interpolate",
-                source_joint_interpolation_commands=45,
-                description="Right arm interpolates for exactly 45 commands to the source demo's final actual six-joint pose, then holds it for recorder alignment",
+                source_joint_interpolation_commands=final_commands,
+                description=f"Right arm interpolates for exactly {final_commands} commands to the source demo's final actual six-joint pose, then holds it for recorder alignment",
             )
         )
 
@@ -464,22 +481,23 @@ class PutChargerInDrawerMimicEnvCfg(PutChargerInDrawerManagerEnvCfg, MimicEnvCfg
         )
         print(
             f"  - Left arm:  {len(left_subtasks)} subtasks "
-            f"(initial-pose-only[fixed,grasp-75], direct-to-charger[60interp]+grasp+lift, "
-            f"canonical rest[fixed-joint,45cmd], "
-            f"observation[cabinet,nearest,15cmd,end=right_motion_started], "
+            f"(initial-pose-only[fixed,grasp-{pregrasp_lead}], "
+            f"direct-to-charger[{steps(2.0)}interp]+grasp+lift, "
+            f"canonical rest[fixed-joint,{rest_commands}cmd], "
+            f"observation[cabinet,nearest,{observation_commands}cmd,end=right_motion_started], "
             f"live-target hold[to=drawer_opened], "
-            f"dynamic-forward place+release[cabinet,15cmd,live-start,gated-after=R2], "
+            f"dynamic-forward place+release[cabinet,{placement_commands}cmd,live-start,gated-after=R2], "
             f"post-release 1s replay[cabinet], "
-            f"end rest[source-joint,target=drawer_closed,60 commands])"
+            f"end rest[source-joint,target=drawer_closed,{end_rest_commands} commands])"
         )
         print(
             f"  - Right arm: {len(right_subtasks)} subtasks "
-            f"(rest joints[30cmd], exact joint gate[SEQ after L3], "
-            f"approach+grasp+full-open[cabinet,start=right_motion_started+15,"
+            f"(rest joints[{right_rest_commands}cmd], exact joint gate[SEQ after L3], "
+            f"approach+grasp+full-open[cabinet,start=right_motion_started+{right_start_offset},"
             f"end=left_placement_motion_started,live-start], "
             f"hold-handle[exact-R2-target,no-source-replay], "
             f"push-close+release+1s[cabinet,start=drawer_closing_started,gated-after=L7], "
-            f"final source joints[45 commands])"
+            f"final source joints[{final_commands} commands])"
         )
         print(
             "  - Constraints: SEQ(L3->R1-gate), SEQ(R2->L5), SEQ(L7->R4)"
