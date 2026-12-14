@@ -435,6 +435,10 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
                 fragment.enabled_self_collisions = True
 
 
+    physics_randomization = cfg_yaml.get('physics_randomization') or {}
+    if physics_randomization.get('enabled'):
+        cfg.configure_physics_randomization(physics_randomization)
+
     # Device-dependent task profiles use the final device and robot selection.
     configure_device_physics = getattr(cfg, "configure_device_physics", None)
     if configure_device_physics is not None:
