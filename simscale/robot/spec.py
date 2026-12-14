@@ -279,25 +279,6 @@ class RobotSpec:
         """
         return tuple(self.raw["cameras"]["intrinsic_resolution"])
 
-    # ---- table ---------------------------------------------------------
-    @property
-    def table(self) -> dict:
-        """Raw table block.
-
-        Returns:
-            dict: Table top-surface ``position`` and corner extents (world frame).
-        """
-        return self.raw["table"]
-
-    @property
-    def table_position(self) -> tuple:
-        """World position of the table top surface.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters.
-        """
-        return tuple(self.raw["table"]["position"])
-
     # ---- fingers / grasp geometry --------------------------------------
     @property
     def finger_keypoints(self) -> dict:

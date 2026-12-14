@@ -34,6 +34,7 @@ from isaaclab_physx.sim.schemas import (
     PhysxRigidBodyCfg,
 )
 
+from simscale.configs import table_position
 from simscale.envs.task_terms import (
     SparseSuccessRewardsCfg,
     TaskTerminationsCfg,
@@ -46,7 +47,6 @@ from simscale.envs.task_terms import check_task_success as check_task_success
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.objects.physics import existing_physics, iter_physics_fragments
 from simscale.objects.rigid import rigid_task_object
-from simscale.robot.yam import ROBOT
 from simscale.utils.assets import (
     discover_cabinet_usd,
     exact_name_regex,
@@ -62,6 +62,7 @@ from simscale.utils.physics_events import (
 from .yam_bimanual_env_cfg import BaseEventsCfg, YamBimanualEnvCfg
 
 TASK_NAME = "PutChargerInDrawer-v0"
+_TABLE = table_position()
 
 
 _UNCONFIGURED_ASSET_SELECTOR = r"(?!)"
@@ -135,7 +136,7 @@ _CHARGER_POS_BOX_X_HALF = 0.060  # = 0.12 / 2
 _CHARGER_POS_BOX_Y_HALF = 0.20  # = 0.40 / 2
 _CHARGER_BOX_Y_SHIFT = -0.025  # center of [-0.225, +0.175]
 DEFAULT_CHARGER_POS_X = _CHARGER_POS_BOX_X_NEAR_ARMS + _CHARGER_POS_BOX_X_HALF  # 0.4615
-DEFAULT_CHARGER_POS_Y = ROBOT.table_position[1] + _CHARGER_BOX_Y_SHIFT  # ~ -0.025
+DEFAULT_CHARGER_POS_Y = _TABLE[1] + _CHARGER_BOX_Y_SHIFT  # ~ -0.025
 
 # Local +X points toward the cap. The default yaw centers the [-180°, -90°]
 # interval. Isaac Lab takes the scene rotation in XYZW order.
@@ -154,7 +155,7 @@ class PutChargerInDrawerSceneCfg(YamBimanualSceneCfg):
 
     charger = rigid_task_object(
         "charger", mass=0.02,
-        pos=(DEFAULT_CHARGER_POS_X, DEFAULT_CHARGER_POS_Y, ROBOT.table_position[2] + 0.5),
+        pos=(DEFAULT_CHARGER_POS_X, DEFAULT_CHARGER_POS_Y, _TABLE[2] + 0.5),
         rot=DEFAULT_CHARGER_ROT,
     )
 
@@ -180,7 +181,7 @@ class PutChargerInDrawerSceneCfg(YamBimanualSceneCfg):
         ),
         init_state=ArticulationCfg.InitialStateCfg(
             # Z is updated by configure_assets_instance_paths from asset_size.json.
-            pos=(DEFAULT_CABINET_POS_X, DEFAULT_CABINET_POS_Y, ROBOT.table_position[2] + 0.5),
+            pos=(DEFAULT_CABINET_POS_X, DEFAULT_CABINET_POS_Y, _TABLE[2] + 0.5),
             rot=DEFAULT_CABINET_ROT,
             joint_pos={_UNCONFIGURED_ASSET_SELECTOR: 0.0},
             joint_vel={".*": 0.0},
@@ -296,7 +297,7 @@ class PutChargerInDrawerTerminationsCfg(TaskTerminationsCfg):
     """Termination conditions for PutChargerInDrawer."""
 
     # Charger can fall off the table; cabinet is fixed-base and stays put.
-    charger_below_table = below_table("charger", ROBOT.table_position[2])
+    charger_below_table = below_table("charger", _TABLE[2])
 
 
 @configclass

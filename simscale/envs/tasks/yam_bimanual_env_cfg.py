@@ -21,6 +21,7 @@ from isaaclab.managers import EventTermCfg, ActionTermCfg, ObservationGroupCfg, 
 from isaaclab.utils import configclass
 from isaaclab.managers import DatasetExportMode
 
+from simscale.configs import table_position
 from simscale.envs.manipulation_env_cfg import ManipulationEnvCfg
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.domain_randomization import DomainRandomizationCfg
@@ -574,7 +575,7 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                 if size_info and 'size' in size_info and 'z' in size_info['size']:
                     asset_height = size_info['size']['z']
                     z_position = (
-                        ROBOT.table_position[2]
+                        table_position()[2]
                         + asset_height / 2.0
                         + self.object_spawn_z_offset_m
                     )
