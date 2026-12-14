@@ -53,15 +53,19 @@ recording:
   discard_last_n_frames: 0
 
 # ---- Robot properties (not set here) --------------------------------
-# Controller gains and grasp thresholds are in robot/yam.yaml. Tasks select
+# Controller gains and grasp thresholds are in robot/<name>.yaml. Tasks select
 # grasp targets with grasp_detect: {arm_name: [object, ...]}.
 
 # ---- Domain randomization -------------------------------------------
 # Material and lighting ranges. Enable randomization per mode or with the CLI flag;
 # supply material and HDRI directories through the corresponding CLI options.
 # Tasks can override these ranges and select material categories per object.
+# Each reset draws one look and holds it for the episode, and an export records that draw
+# per episode (meta/dr_draws.jsonl). A positive randomize_interval_steps re-draws every N
+# control steps instead, and the recorded draw is then only the episode's first look.
+# Physics randomization (masses, frictions) is a separate, per-task physics_randomization block.
 domain_randomization:
-  randomize_interval_steps: 30        # re-randomize every N control steps (0 = reset only)
+  randomize_interval_steps: 0         # 0 = one look per episode, drawn at reset
   materials:
     num_variants_per_material: 2      # preloaded texture-transform variants per base material
     include: [all]                    # category folders to draw from ([all] = every category)
