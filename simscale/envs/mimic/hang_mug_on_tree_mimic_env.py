@@ -29,11 +29,9 @@ MIMIC_TASK_ID = "HangMugOnTree-Mimic-v0"
 
 
 def make_hang_mug_on_tree_mimic_env(**kwargs):
-    """Build the mug Mimic task and align its tree-approach source offset."""
-    cfg = kwargs.get("cfg")
-    if cfg is not None:
+    """Build the mug Mimic task from task settings or a caller-supplied config."""
+    if kwargs.get("cfg") is not None:
         kwargs.pop("check_gripper_release_for_hang", None)
-        kwargs["configure_prebuilt"] = cfg.configure_resolved_task_config
     return make_mimic_env(MIMIC_TASK_ID, HangMugOnTreeMimicEnvCfg, HangMugOnTreeMimicEnv, **kwargs)
 
 
