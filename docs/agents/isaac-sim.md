@@ -19,6 +19,7 @@
 - When the changed code uses rendered images, the check renders. It asserts that each step rendered at least one frame.
 - When the changed code opens or binds a viewport, the check runs with that viewport. It asserts that each viewport rendered at least one frame per step.
 - Use Isaac Sim checks to test the code that imports Isaac Sim or Isaac Lab modules, and each asset that Isaac Sim loads. Assert the units and the up axis of each asset.
+- An Isaac Sim check can read each NVIDIA asset that the code or an asset under test loads from a URL. Examples are the Isaac Lab ground plane and the MDL materials of the workstation asset. This is an exception to "Use no network" in `AGENTS.md` and to `docs/agents/websites.md`.
 - Before each commit that changes such code or asset, run the Isaac Sim checks that use it.
 - Run each of these checks at the base commit too, with the same arguments and seeds. In the PR body, explain each result that differs.
 - When the base commit lacks the check, or an argument that it takes, say so in the PR body.
