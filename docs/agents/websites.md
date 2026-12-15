@@ -1,6 +1,6 @@
 # Websites
 
-These rules cover each automated request to a website, except a request from git, the GitHub CLI, or a package manager.
+These rules cover each automated request to a website, except a request from git, the GitHub CLI, or a package manager. They also do not cover the NVIDIA asset reads that `docs/agents/isaac-sim.md` allows for an Isaac Sim check.
 
 - Start with a request for the `robots.txt` file of the website. Send no request that `robots.txt` forbids.
   - When that request gets a 4xx status other than 401, 403, or 429, `robots.txt` allows every request.
