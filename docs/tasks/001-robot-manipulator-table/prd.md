@@ -4,7 +4,7 @@ Reviewed against: none
 
 ## Answer
 
-simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So Python code outside the robot packages and the YAM checks needs no change for the joints, bodies, articulations, and actions of a new robot.
+simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So a new robot needs no change to the shared code for its joints, bodies, articulations, and actions.
 
 ## Problem
 
@@ -24,13 +24,13 @@ This problem affects each developer who adds a robot to simscale. The OpenArm po
 
 ## Goal
 
-The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names that code outside `simscale/robot/yam/` uses. A YAM task file in `simscale/configs/tasks/` can also name YAM joints and articulations, because it configures a YAM task. The YAM checks are the files `scripts/checks/check_yam_*.py`. They can also name each YAM joint, body, and articulation, because they test only YAM. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
+The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names that the shared code uses. A YAM task file in `simscale/configs/tasks/` can also name YAM joints and articulations, because it configures a YAM task. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
 
 ## Requirements
 
 - R1. Each robot defines an ordered table of manipulators. Each manipulator names its articulation, its arm joints, its gripper joints, its end-effector body, its attach body, its finger bodies, and its home pose.
 - R2. Each gripper states its open position and its closed position. Code gets the closing direction from these two positions. No code assumes that closing increases or decreases a joint position.
-- R3. Python code under `simscale/` and `scripts/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name. The package of each robot, such as `simscale/robot/yam/`, is exempt. So are `scripts/run_yam_hardware.py` and the YAM checks. Code under `simscale/` imports nothing from them.
+- R3. Python code under `simscale/` and `scripts/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name. The package of each robot, such as `simscale/robot/yam/`, is exempt. So are `scripts/run_yam_hardware.py` and the YAM checks, which are the files `scripts/checks/check_yam_*.py`. The shared code is the rest of the Python code under `simscale/` and `scripts/`. It imports nothing from the YAM checks.
 - R4. The action layout comes from the table. For each manipulator in table order, the layout has its arm joint targets, then one gripper target.
 - R5. When the table names a joint or a body that an articulation does not have, the run stops at startup. The error names each missing name of each manipulator.
 - R6. Each robot sets its physics time step and its control decimation. The environment uses the values of its robot.
@@ -58,7 +58,7 @@ The YAM manipulator table holds all YAM-specific joint names, body names, and ar
 | T8 | When 2 manipulators each name a joint or a body that the articulation does not have, startup stops. The error names each missing name of both manipulators. | command |
 | T9 | Closure is 0 at the open position and 1 at the closed position. This is true when the closed position is higher and when it is lower. | command |
 | T10 | Take a gripper that closes toward a lower position and its mirror that closes toward a higher position. Each grasp check and each gripper command gives the same result for both. | command |
-| T11 | The files of T11 are the Python files under `simscale/` and `scripts/` that R3 does not exempt. A developer who adds a robot edits none of them for joint, body, articulation, or action access. None indexes a joint, body, or action vector at a fixed position. None names a YAM joint, body, or articulation. | command |
+| T11 | A developer who adds a robot edits no file of the shared code for joint, body, articulation, or action access. None indexes a joint, body, or action vector at a fixed position. None names a YAM joint, body, or articulation. | command |
 | T12 | YAM replays each of the 3 action sequences in `simscale/evaluation/programs/data/pot_000000.npz`. At each control step, it gets the same joint targets as at `2daf695`. The tolerance is 0 rad and 0 m. | command |
 | T13 | A YAM LeRobot export of the T12 replay has the same feature names, feature shapes, fps, and action values as at `2daf695`. The tolerance for the action values is 0 rad and 0 m. | command |
 | T14 | In the T13 export, each joint state feature holds the measured position of the joint that its name gives. | command |
