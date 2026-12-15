@@ -100,9 +100,10 @@ Make the code correct first, then small, then fast. Follow the names and pattern
 
 ## Safety
 
-- Before a command that deletes or stashes uncommitted work, list what it will delete or stash. When the command has a dry run, use it with the same options. When the list holds a change that you did not make, ask the human first.
+- Before a command that deletes uncommitted work, list what it will delete. When the command has a dry run, use it with the same options. When the list holds a change that you did not make, ask the human first.
 - A shared command is one whose result other people can see, such as a push or a new PR. Before a shared command, check that each command it depends on exited with code 0 and gave the expected output.
-- Run a command that deletes or stashes uncommitted work, or a shared command, by itself, not joined to other commands.
+- Run a command that deletes uncommitted work, or a shared command, by itself, not joined to other commands.
+- Use no `git stash`. All worktrees of a repo share one stash list. A stash in one worktree can move its work to another worktree.
 - Stop only a process that you started. Stop it by its process ID.
 - When the same git or GitHub command fails three times in a row, stop the work that needs it. Tell the human the command and the error.
 - Write no path that is true only on one machine or for one person. Write a path inside the repo relative to the repo root. Write a path outside the repo as the `docs/agents/` file of its tool gives it. When that file gives none, ask the human.

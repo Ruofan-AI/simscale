@@ -28,7 +28,7 @@
 
 - Run the unit tests with unittest discovery on the `tests` folder of the uv project.
 - When the uv project tracks no test file, skip unittest. Write "not run: the uv project tracks no test file" as its result. Otherwise discovery runs the `tests` package of a dependency.
-- Run Ruff with only its `E9` and `F` rules on each tracked Python file. Add no finding that the base commit does not have. To count the findings of the base commit, run Ruff in a separate worktree at that commit.
+- Run Ruff with only its `E9` and `F` rules on each tracked Python file. Add no finding that the base commit does not have. To count the findings of the base commit, run Ruff on the text of each file at that commit.
 - Run each check except Ruff through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
 - Ruff is not a project dependency. Run Ruff 0.17.7 as a `uv` tool.
 - Check that each run imports the code of your checkout. The editable install of a project environment can point at another checkout. When it does, put the package folders of your checkout first on the import path.
