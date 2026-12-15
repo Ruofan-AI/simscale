@@ -73,10 +73,10 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 | Design | Cost | Label |
 | --- | --- | --- |
 | A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 6,100 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
-| B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each of the 430 sites that the T11 rules find on `origin/main` still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
+| B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each site in the original T11 prototype still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
-The original T11 prototype found 430 sites in 34 files at `d1d1146` and 159 in 29 files on `origin/stack/21-drop-spec-side-accessors`. These are the `verified` counts from that run, before the new rules in 001.8.
+The original T11 prototype found 430 sites in 34 files at `d1d1146` and 159 in 29 files on `origin/stack/21-drop-spec-side-accessors`. These `verified` counts predate 001.8.
 
 ## Chosen design and why
 
@@ -149,9 +149,8 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 
 `test_no_fixed_robot_names.py` parses tracked shared Python files with `ast` under R3. Each `simscale/robot/<robot>/` package has a matching `simscale/configs/robot/<robot>.yaml`. Only direct matches for `scripts/checks/check_yam_*.py` are exempt among checks. The helper, runner and `check_robot_timing.py` remain shared.
 
-The test rejects YAM check imports even in `PENDING`. Check `import`, `from`, `import_module` and `__import__` including aliases. Cover literal targets, relative paths, bare and qualified names, parent imports and `fromlist`. Launching a file by name is valid.
-
-For computed imports, prove that no target is a YAM check. The sysid task table fixes its targets. Until 001.26, track the two unchecked policy calls separately. Reject new unchecked calls.
+- Launch YAM checks only in child processes. Reject in-process loads even in `PENDING`. Check imports, `import_module`, `__import__`, `runpy` and file loaders such as `spec_from_file_location` and `exec_module`. Cover aliases, literal paths, relative and parent imports, bare and qualified names, and `fromlist`.
+- Prove that computed targets exclude YAM checks. The sysid task table fixes its targets. Only the existing policy and model imports in `worker.py` and `yam_policy_wrapper.py` may lack proof until 001.26.
 
 A boundary means no adjacent letter or digit. The scan reports six kinds of site.
 
@@ -178,7 +177,7 @@ A boundary means no adjacent letter or digit. The scan reports six kinds of site
 
 Kind 1 reports `"arm"` in body lookups such as `robot.body_names.index("arm")`. It ignores the word in prose and config keys.
 
-Report single indices such as `q[3]`, `kp[5]` and `actions[7]` even when the name suggests a batch. Exempt only proven batch rows, time steps or other non-robot uses such as Cartesian gains. For each exemption and computed import, record the file, function, expression and reason in the test. Require exactly one match. Fail on stale or unreviewed entries, even in `PENDING`. Recheck the proof when input shapes or targets change.
+Flag single indices such as `q[3]`, `kp[5]` and `actions[7]`. Exempt only proven non-column uses such as batch rows, time steps or Cartesian gains. Record each such exemption and computed load by file, function, expression and reason. Require exactly one match per entry. Reject missing, duplicate or unreviewed entries even in `PENDING`. Review changes to shapes or targets.
 
 In 001.8, set `PENDING` to the 34 files below. Through 001.28, require an exact match with files that still have sites. In 001.29, delete `PENDING` and require zero sites. Verify failure on the last six files before fixing them.
 
@@ -219,7 +218,7 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 | `check_yam_overlays.py` | `capture_placements` of `simscale/evaluation/overlays.py` for the pot task, with instance `000000` and base seed 0. | Each pose in `manifest.json`. Each top camera image renders at least 1 frame. |
 | `check_yam_benchmark.py` | `scripts/eval/benchmark_eval_throughput.py` for a few steps, with the tracked pot and cooktop assets of instance `000000` in `objects/`, and 1 captured camera frame. | The exit code is 0, and the captured frame is not empty. It compares no action values. T4 tests the action layout that the script reads after 001.27. |
 
-`scripts/checks/run_yam_baseline.py` runs each available YAM check separately, then T11 if present. Any failure gives a nonzero exit status. `--only` selects comma-separated filenames and skips T11. Unknown or missing selections are errors. `--repeat` applies to each selected YAM check.
+`scripts/checks/run_yam_baseline.py` runs each available YAM check in a separate process, then T11 if present. Any failure gives a nonzero exit status. `--only` selects comma-separated filenames and skips T11. Unknown or missing selections are errors. `--repeat` applies to each selected YAM check.
 
 `uv run --locked python scripts/checks/run_yam_baseline.py`
 
@@ -254,9 +253,7 @@ Each item that removes a file from `PENDING` also lists `tests/test_no_fixed_rob
 
 Branch: `task/001.1-replay-check`
 
-Estimate: 457. `git diff --numstat 816a5f1...c30f75b` shows 456 lines, including 107 unit test lines. One extra line passes the width. Replay tests the runner and helpers together. [PR #84](https://github.com/Ruofan-AI/simscale/pull/84) records this size exception.
-
-The replay check passes the expected width of 14 columns to the shared reader, which rejects other widths. The runner lists all planned YAM checks from 001.1.
+Estimate: 457. [PR #84](https://github.com/Ruofan-AI/simscale/pull/84) records the size exception. `git diff --numstat 816a5f1...c30f75b` shows 456 lines, including 107 test lines. Add one line for replay to pass 14 to the shared reader, which rejects other widths. The runner lists all planned YAM checks from 001.1. Splitting off the helpers or runner leaves them without their first replay against golden files.
 
 Files:
 
@@ -270,7 +267,7 @@ Files:
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 001.1.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_replay.py --headless --repeat` |
-| 001.1.2 | The check passes against its golden files. | `uv run --locked python scripts/checks/check_yam_replay.py --headless` |
+| 001.1.2 | The runner launches replay and the results match the golden files. | `proposed` `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_replay.py` |
 | 001.1.3 | The helpers reject invalid inputs and detect changes in recorded values. | `proposed` `uv run --locked python -m unittest discover -s tests -p test_check_common.py` |
 
 ### Work item 001.2 LeRobot export check
@@ -390,7 +387,7 @@ Files:
 | --- | --- | --- |
 | 001.8.1 | The test passes with all 34 files in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
-| 001.8.3 | Test exempt and shared paths, body lookups versus keys, and fixed columns versus batch rows. Reject aliased YAM imports, including dynamic calls, unchecked computed imports and stale exceptions. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.3 | Test exempt and shared paths, body lookups versus keys, and fixed columns versus rows. Reject aliased and dynamic YAM loads, new unchecked targets and stale exceptions. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
@@ -628,7 +625,7 @@ Files:
 
 Branch: `task/001.20-mimic-eef`
 
-Estimate: 245, including 7 deletions from `PENDING`. Add `eef_pose_w` and `measured_action` with their first callers. Use `robot.arm(Side.LEFT)` and `robot.arm(Side.RIGHT)` throughout, including the drawer manager. Remove the fixed quaternion index in `overlays.py`. No new test is needed. Mimic compares trajectories and the overlay check compares poses.
+Estimate: 245. Allow 172 lines from `stack/11` to `stack/13`, 66 for adjustments and 7 for `PENDING`. Add `eef_pose_w` and `measured_action` with their first callers. Use `robot.arm(Side.LEFT)` and `robot.arm(Side.RIGHT)` throughout, including the drawer manager. Remove the fixed quaternion index in `overlays.py`. No new test is needed. Mimic compares trajectories and the overlay check compares poses.
 
 Files:
 
@@ -740,7 +737,7 @@ Files:
 
 Branch: `task/001.26-policy-layout`
 
-Estimate: 248. Allow 190 lines for YAM layout changes including 40 for tests, and 58 for import validation, tests and T11 edits. Both policy entry points use one loader in `protocol.py`. Before import, reject bare or qualified names that resolve to YAM checks. Replace both temporary entries with the checked loader.
+Estimate: 248. Allow 190 lines for YAM layout changes including 40 for tests, and 58 for import validation, tests and T11 edits. Both policy entry points use one loader in `protocol.py`. Before import, reject bare or qualified names that resolve to YAM checks. Record the checked loader in T11.
 
 Files:
 
@@ -754,7 +751,7 @@ Files:
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 001.26.1 | The policy wrapper splits and joins YAM actions in the order of T4. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
-| 001.26.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
+| 001.26.2 | The baseline passes with both temporary T11 exceptions removed. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 | 001.26.3 | Policy and model loading reject YAM checks before execution and accept valid plugins. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
 
 ### Work item 001.27 Delete `YamActionLayout`
