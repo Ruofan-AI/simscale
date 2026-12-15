@@ -76,7 +76,7 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 | B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each of the 430 sites that the T11 rules find on `origin/main` still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
-A prototype of the T11 rules below ran on `origin/main` at `d1d1146`. It found 430 sites in 34 files, and each of those files is in a work item list. This is `verified` by that run. On `origin/stack/21-drop-spec-side-accessors`, it found 159 sites in 29 files. Work item 001.8 adds the prototype as the T11 test.
+An earlier T11 prototype ran on `origin/main` at `d1d1146`. It found 430 sites in 34 files, and each of those files is in a work item list. This is `verified` by that run. On `origin/stack/21-drop-spec-side-accessors`, it found 159 sites in 29 files. Work item 001.8 extends the prototype with the scope, import, body lookup, and index checks below.
 
 ## Chosen design and why
 
@@ -87,7 +87,7 @@ The stack branches `stack/03` to `stack/21` on `origin` hold a first version of 
 - The records use units in their field names and a `Side` enum, as `AGENTS.md` asks.
 - `ActionLayout` is a frozen dataclass.
 - `resolve_indices` covers all articulations in one call and reports the missing names of all manipulators. This is T8.
-- Each new type and method arrives in the first work item that uses it outside a test. For example, `eef_pose_w` and `measured_action` arrive in 001.20 with their first callers, not with the runtime arms in 001.12.
+- Except for `GripperSpec.closure` under T9, each new type and method arrives in the first work item that uses it outside a test. For example, `eef_pose_w` and `measured_action` arrive in 001.20 with their first callers, not with the runtime arms in 001.12.
 - Each work item deletes the accessors and YAML keys that it makes unused.
 - `SimulationSpec` drops `use_newton_actuators`, `enhanced_determinism`, and `device`. Only OpenArm needs them, and OpenArm is out of scope.
 - Work item 001.18 moves the sysid time step with the robot timing. At `stack/10-robot-timing:simscale/sysid/task_settings.py:50`, sysid still reads `settings["dt"]`, which that branch removes. This is `verified` by `git show` on that line.
@@ -97,7 +97,7 @@ The stack branches `stack/03` to `stack/21` on `origin` hold a first version of 
 
 ## Decision for the human
 
-T9 asks that closure is 0 at open and 1 at closed. No code in this task needs a closure value. The only callers in the stack are in `scripts/openarm/`, which is out of scope. This is `verified` with `git grep -nE '\.closure\(|\.position\(' origin/stack/76-sysid-robot-timing`. So `GripperSpec.closure` has only its test as a user. That conflicts with "Add no code that nothing uses or that never runs" in `AGENTS.md`. This design keeps `closure` so that T9 can pass. The merge of this PR is the human's confirmation of that choice. The other choice is to remove T9 in a change to `prd.md`.
+T9 asks that closure is 0 at open and 1 at closed. Only `tests/test_robot_table.py` calls `closure` in the stack. The OpenArm scripts call `position`. This is `verified` with `git grep -nE '\.closure\(|\.position\(' origin/stack/76-sysid-robot-timing`. So `GripperSpec.closure` has only its test as a user. That conflicts with "Add no code that nothing uses or that never runs" in `AGENTS.md`. This design keeps `closure` so that T9 can pass. The merge of this PR is the human's confirmation of that choice. The other choice is to remove T9 in a change to `prd.md`.
 
 ## Module boundaries
 
@@ -155,12 +155,12 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 - A robot package is `simscale/robot/<robot>/` with a matching `simscale/configs/robot/<robot>.yaml`. The test skips each such package. It still checks shared modules such as `simscale/robot/spec.py`.
 - The test skips `scripts/run_yam_hardware.py` and the YAM checks. The YAM check pattern matches only files directly under `scripts/checks/`. The helper, the runner, and `check_robot_timing.py` remain shared.
 
-An `import` or `from` statement that imports a YAM check fails the test even in a file in `PENDING`. The test checks module names before aliasing. It covers bare and qualified names, relative imports, and imports from the parent package. Running a check by filename does not import it. The scan cannot detect every dynamic import. R3 still forbids dynamic imports of YAM checks in shared code.
+An `import` or `from` statement that imports a YAM check in shared code always fails the test. This includes files in `PENDING`. The test checks module names before aliasing. It covers bare and qualified names, relative imports, and imports from the parent package. Running a check by filename does not import it. The scan cannot detect every dynamic import. R3 still forbids dynamic imports of YAM checks in shared code.
 
 A boundary below means that no letter or digit is right before or after the text. The test reports a site for each node of these 6 kinds.
 
 1. A name. This is a string constant that holds a YAM name with a boundary. String constants include docstrings and the text parts of f-strings. The YAM names are these:
-   - each joint and body name in `simscale/robot/yam/arm/yam.usd`, except the root body `arm`. These are `joint1` to `joint6`, `rootJoint_arm`, `left_finger`, `right_finger`, `link_1` to `link_6`, `camera_mount`, `camera_frame`, and `camera_d405`.
+   - each joint and body name in `simscale/robot/yam/arm/yam.usd`, with a separate rule below for the root body `arm`. These are `joint1` to `joint6`, `rootJoint_arm`, `left_finger`, `right_finger`, `link_1` to `link_6`, `camera_mount`, `camera_frame`, and `camera_d405`.
    - the articulation names `left_arm` and `right_arm`, and the prim roots `LeftArm` and `RightArm`
    - the text `joint[1-6]`, which is a joint name pattern
 2. An attribute. This is an attribute access named `left_arm` or `right_arm`, such as `self.robot.right_arm`.
@@ -170,7 +170,7 @@ A boundary below means that no letter or digit is right before or after the text
    - the upper bound 7 of a slice `3:7`, which selects the quaternion of a 7-value pose
    - a constant in a module-level assignment to a name in `NOT_WIDTHS`. The test holds `NOT_WIDTHS`, the pairs of file and name whose value is not a robot width. They are `PHYSX_BASE_DOF` in `simscale/envs/mimic/yam_mimic_env.py`, the PhysX floating-base offset, and `DAMPING_RETRIES` in `simscale/sysid/numerics.py`, the retry count of the fit.
 5. A literal. This is a list or tuple display of exactly 6, 7, 12, 13, or 14 numbers. It is also a subscript whose index is such a tuple, such as `np.r_[80, 80, 80, 40, 10, 10, 5, 5, 5, 1.5, 1.5, 1.5]`.
-6. An index. This is a subscript whose index is a tuple of 2 or more items. The source text of its value holds a vector word with a boundary. A local name assigned from such a text counts too. The subscript is a site when its last item, or a bound of it when it is a slice, is an integer constant. A negative integer counts. These cases change the rule:
+6. An index. Treat consecutive scalar subscripts such as `actions[0][1]` as `actions[0, 1]` for this check. The following rules apply to indices with two or more items. The source text of the indexed value holds a vector word with a boundary. A local name assigned from such a text counts too. The test reports a constant integer in the last index or either bound of the last slice. A negative integer counts. These cases change the rule:
    - When the value text holds `limits`, the items between the first and the last count in place of the last item. The last item selects the lower or the upper limit.
    - When the value text holds a vector word for bodies, the items between the first and the last count too. They select the body.
    - A value whose text ends in `.shape` is exempt.
@@ -180,11 +180,11 @@ A boundary below means that no letter or digit is right before or after the text
    - The vector words for actions are `action`, `actions`, `processed_actions`, and `state_history`.
    - The vector words for sysid are `q`, `qs`, `q_des`, `qd`, `gains`, `kp`, and `kd`.
 
-The root body `arm` is not a YAM name for kind 1, because it is also an English word in many docstrings. A path that names it, such as `arm/link_6`, still fails through `link_6`.
+Kind 1 counts `"arm"` in a body lookup, such as `robot.body_names.index("arm")` or `robot.find_bodies("arm")`. The test ignores `arm` in prose or a config key such as `spec.get("arm")`. A path such as `arm/link_6` still fails through `link_6`.
 
-Kind 6 skips a subscript with 1 index. On `origin/main`, each such subscript with a constant index on a vector word selects a row, a time step, or a shape item. None selects a joint. This is `verified` with `ast`. An example is `joint_pos_des[0]` at `simscale/envs/mimic/yam_mimic_env.py:401`.
+Kind 6 also reports a constant index or slice bound on a single action vector, such as `action[0]`. A row selection such as `actions[0]` on a batch is valid. For the static check, `action` denotes one vector and `actions` denotes a batch. An index into that row still counts. The test skips other single indices, such as the row `joint_pos_des[0]` at `simscale/envs/mimic/yam_mimic_env.py:401`. The name alone cannot prove the shape. T11 still forbids fixed columns under other names.
 
-The test holds `PENDING`, the set of files that still have sites. The test fails when a file outside `PENDING` has a site. It also fails when a file in `PENDING` has no site. Work item 001.8 adds the test with the 34 files of the prototype run in `PENDING`. Work item 001.29 empties `PENDING`.
+During migration the test holds `PENDING`, the set of files that still have sites. The test fails when a file outside `PENDING` has a site. It also fails when a file in `PENDING` has no site. Work item 001.8 adds the test with the 34 files of the prototype run in `PENDING`. This comparison checks progress only. In 001.29, first change the test to require zero sites and delete `PENDING`. Verify that it fails on the last six files before fixing them. The baseline and T11 then run the same strict test.
 
 The work items section names the item that removes each file. That item clears each remaining site of the file, docstrings included, and its estimate holds those lines. The prototype ran on each stack branch from `stack/03` to `stack/21`. The table gives each file to the item whose stack change clears its last site. A file that no stack change clears goes to an item that changes it for other reasons.
 
@@ -235,7 +235,7 @@ When a `--repeat` criterion of a baseline work item fails, stop the task. Change
 
 Each estimate counts added and deleted lines, including tests, check scripts, and changes to `PENDING`. The file lists name the tests that each item adds or changes. An unchanged test adds no lines. The refactor estimates use the differences between adjacent stack branches, with the changes each item describes. All line counts in the work items are estimates unless marked `verified`.
 
-Each work item from 001.9 on requires the baseline check. It removes from `PENDING` each file that this table names for it. It also clears each T11 site that its stack change clears.
+Each work item from 001.9 on requires the baseline check. It clears the files listed below from `PENDING`. It also clears each T11 site that its stack change clears.
 
 | Work item | Files that it removes from `PENDING` |
 | --- | --- |
@@ -384,9 +384,9 @@ Files:
 
 Branch: `task/001.8-t11-test`
 
-Estimate: 250. The six site rules take about 130 lines and `PENDING` takes 34. File selection, import checks, and tests take the remaining 86.
+Estimate: 250. The six site rules take about 140 lines and `PENDING` takes 34. File selection, import checks, and tests take the remaining 76.
 
-The test uses sample paths and source text to check both sides of R3. It accepts a YAM name in a robot package and a YAM check. It reports the same name in a shared helper, the runner, and the timing check. It rejects imports of a YAM check with or without an alias, even in `PENDING`.
+The test uses sample paths and source text to check both sides of R3. It accepts a YAM name in a robot package and a YAM check. It reports the same name in a shared helper, the runner, and the timing check. It rejects imports of a YAM check with or without an alias, even in `PENDING`. The cases also distinguish a body lookup from a config key and a fixed column from a batch row.
 
 Files:
 
@@ -396,7 +396,7 @@ Files:
 | --- | --- | --- |
 | 001.8.1 | The test passes with all 34 files in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
-| 001.8.3 | The scope and import cases match R3. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.3 | The test distinguishes allowed paths, imports, body lookups, and indices from violations of R3. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
@@ -802,7 +802,7 @@ Files:
 
 Branch: `task/001.29-no-fixed-names`
 
-Estimate: 175. The sites that no stack branch fixes are about 140, and the empty `PENDING` is about 10. It deletes the `left_arm` and `right_arm` attributes of `BimanualRobot`, about 15. 001.20 moves their last caller outside `bimanual_robot.py`, and this item changes `is_grasping` at `bimanual_robot.py:42-43`. The YAM joint target `fixed_joint_target` at `put_charger_in_drawer_mimic_env_cfg.py:156` moves to `put_charger_in_drawer.yaml` as a map from joint name to angle. `README.md:1245` names the deleted attributes, so this item changes it. No new test is needed. T11 checks every shared file with `PENDING` empty. The Mimic check compares generated trajectories for all three tasks.
+Estimate: 175. The remaining sites take about 140 lines. Removing `PENDING` and requiring zero sites takes about 20. It deletes the `left_arm` and `right_arm` attributes of `BimanualRobot`, about 15. 001.20 moves their last caller outside `bimanual_robot.py`, and this item changes `is_grasping` at `bimanual_robot.py:42-43`. The YAM joint target `fixed_joint_target` at `put_charger_in_drawer_mimic_env_cfg.py:156` moves to `put_charger_in_drawer.yaml` as a map from joint name to angle. `README.md:1245` names the deleted attributes, so this item changes it. No new test is needed. The existing T11 test now rejects every remaining site in shared code. The Mimic check compares generated trajectories for all three tasks.
 
 Files:
 
@@ -818,7 +818,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 001.29.1 | T11 passes with an empty `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.29.1 | T11 finds no sites in shared code. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.29.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 
 ## Child tasks
