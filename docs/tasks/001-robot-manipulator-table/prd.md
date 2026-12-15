@@ -4,7 +4,7 @@ Reviewed against: none
 
 ## Answer
 
-simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So code outside the robot packages needs no change for the joints, bodies, articulations, and action columns of a new robot. YAM keeps its current behavior.
+simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So code outside the robot packages needs no change for the joints, bodies, articulations, and action columns of a new robot.
 
 ## Problem
 
