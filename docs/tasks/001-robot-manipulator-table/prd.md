@@ -4,7 +4,7 @@ Reviewed against: none
 
 ## Answer
 
-simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So code outside the robot packages needs no change for the joints, bodies, articulations, and action columns of a new robot.
+simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. So Python code outside the robot packages and the YAM checks needs no change for the joints, bodies, articulations, and actions of a new robot.
 
 ## Problem
 
@@ -24,13 +24,13 @@ This problem affects each developer who adds a robot to simscale. The OpenArm po
 
 ## Goal
 
-The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names that code outside `simscale/robot/yam/` uses. A YAM task file in `simscale/configs/tasks/` can also name YAM joints and articulations, because it configures a YAM task. So can each file under `scripts/checks/`, because it checks YAM against its behavior at `2daf695`. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
+The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names that code outside `simscale/robot/yam/` uses. A YAM task file in `simscale/configs/tasks/` can also name YAM joints and articulations, because it configures a YAM task. The YAM checks are the files `scripts/checks/check_yam_*.py`. They can also name each YAM joint, body, and articulation, because they test only YAM. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
 
 ## Requirements
 
 - R1. Each robot defines an ordered table of manipulators. Each manipulator names its articulation, its arm joints, its gripper joints, its end-effector body, its attach body, its finger bodies, and its home pose.
 - R2. Each gripper states its open position and its closed position. Code gets the closing direction from these two positions. No code assumes that closing increases or decreases a joint position.
-- R3. Code under `simscale/` and `scripts/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name. The package of each robot, such as `simscale/robot/yam/`, is exempt. So are `scripts/run_yam_hardware.py` and each file under `scripts/checks/`.
+- R3. Python code under `simscale/` and `scripts/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name. The package of each robot, such as `simscale/robot/yam/`, is exempt. So are `scripts/run_yam_hardware.py` and the YAM checks. Code under `simscale/` imports nothing from them.
 - R4. The action layout comes from the table. For each manipulator in table order, the layout has its arm joint targets, then one gripper target.
 - R5. When the table names a joint or a body that an articulation does not have, the run stops at startup. The error names each missing name of each manipulator.
 - R6. Each robot sets its physics time step and its control decimation. The environment uses the values of its robot.
