@@ -24,7 +24,7 @@ This problem affects each developer who adds a robot to simscale. The OpenArm po
 
 ## Goal
 
-The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
+The YAM manipulator table holds all YAM-specific joint names, body names, and articulation names that code outside `simscale/robot/yam/` uses. A YAM task file in `simscale/configs/tasks/` can also name YAM joints and articulations, because it configures a YAM task. The simulation workflows read and drive YAM through that table. YAM gives the same joint targets, recordings, dataset features, and simulation timing as at `2daf695`.
 
 ## Requirements
 
