@@ -4,7 +4,7 @@ Reviewed against: none
 
 ## Answer
 
-simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. YAM keeps its current behavior. Outside the YAM package, only the YAM hardware code and the YAM baseline checks depend on the YAM joint order.
+simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. YAM keeps its current behavior, and a new robot needs no change to code outside its robot package.
 
 ## Problem
 
@@ -30,7 +30,7 @@ The YAM manipulator table holds all YAM-specific joint names, body names, and ar
 
 - R1. Each robot defines an ordered table of manipulators. Each manipulator names its articulation, its arm joints, its gripper joints, its end-effector body, its attach body, its finger bodies, and its home pose.
 - R2. Each gripper states its open position and its closed position. Code gets the closing direction from these two positions. No code assumes that closing increases or decreases a joint position.
-- R3. Code under `simscale/` and `scripts/` outside `simscale/robot/yam/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name.
+- R3. Code under `simscale/` and `scripts/` finds each joint, body, articulation, and action column through the table. It uses no fixed position and no YAM name. This holds outside `simscale/robot/yam/`, `scripts/run_yam_hardware.py`, and the YAM baseline checks in `scripts/checks/`.
 - R4. The action layout comes from the table. For each manipulator in table order, the layout has its arm joint targets, then one gripper target.
 - R5. When the table names a joint or a body that an articulation does not have, the run stops at startup. The error names each missing name of each manipulator.
 - R6. Each robot sets its physics time step and its control decimation. The environment uses the values of its robot.
@@ -41,7 +41,6 @@ The YAM manipulator table holds all YAM-specific joint names, body names, and ar
 - The OpenArm robot, its assets, and its actuator model.
 - The choice of a robot by name in the task config or on the command line.
 - `packages/joylo`, `packages/robot_control`, and `scripts/run_yam_hardware.py`. They drive only the YAM hardware, so the YAM joint order is correct there. T11 does not check them.
-- The YAM baseline checks in `scripts/checks/`. They record the behavior of YAM at `2daf695`, so they name YAM joints and articulations and use YAM widths. T11 does not check them.
 - Quest 3 teleop.
 - New tasks, and changes to the YAM gains or the YAM calibration.
 
@@ -59,7 +58,7 @@ The YAM manipulator table holds all YAM-specific joint names, body names, and ar
 | T8 | When 2 manipulators each name a joint or a body that the articulation does not have, startup stops. The error names each missing name of both manipulators. | command |
 | T9 | Closure is 0 at the open position and 1 at the closed position. This is true when the closed position is higher and when it is lower. | command |
 | T10 | Take a gripper that closes toward a lower position and its mirror that closes toward a higher position. Each grasp check and each gripper command gives the same result for both. | command |
-| T11 | A developer who adds a robot edits no Python file under `simscale/` or `scripts/` outside the robot package for joint, body, articulation, or action access. No such file indexes a joint, body, or action vector at a fixed position. None names a YAM joint, body, or articulation. | command |
+| T11 | A developer who adds a robot edits no Python file that R3 covers for joint, body, articulation, or action access. No such file indexes a joint, body, or action vector at a fixed position. None names a YAM joint, body, or articulation. | command |
 | T12 | YAM replays each of the 3 action sequences in `simscale/evaluation/programs/data/pot_000000.npz`. At each control step, it gets the same joint targets as at `2daf695`. The tolerance is 0 rad and 0 m. | command |
 | T13 | A YAM LeRobot export of the T12 replay has the same feature names, feature shapes, fps, and action values as at `2daf695`. The tolerance for the action values is 0 rad and 0 m. | command |
 | T14 | In the T13 export, each joint state feature holds the measured position of the joint that its name gives. | command |
