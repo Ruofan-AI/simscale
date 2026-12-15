@@ -1,13 +1,12 @@
-"""Shared steps of the Isaac Sim checks in ``scripts/checks/``."""
-
 import argparse
+import enum
 import importlib.metadata
 import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import h5py
@@ -22,21 +21,56 @@ class CheckFailed(Exception):
     pass
 
 
+class UpAxis(enum.Enum):
+    Y = "Y"
+    Z = "Z"
+
+
 @dataclass(frozen=True)
 class LayerUnits:
     meters_per_unit: float
-    up_axis: str
+    up_axis: UpAxis
 
     def __post_init__(self) -> None:
-        if self.meters_per_unit <= 0 or self.up_axis not in ("Y", "Z"):
-            raise ValueError(f"Invalid layer units {self}")
+        if self.meters_per_unit <= 0:
+            raise ValueError(f"meters_per_unit must be above 0, found {self.meters_per_unit}")
 
 
 LAYER_UNITS = {
-    "gate_horizontal_bar.usd": LayerUnits(0.01, "Y"),
-    "gate_vertical_bar.usd": LayerUnits(0.01, "Y"),
+    "gate_horizontal_bar.usd": LayerUnits(0.01, UpAxis.Y),
+    "gate_vertical_bar.usd": LayerUnits(0.01, UpAxis.Y),
 }
-DEFAULT_LAYER_UNITS = LayerUnits(1.0, "Z")
+DEFAULT_LAYER_UNITS = LayerUnits(1.0, UpAxis.Z)
+ACTION_SIZE = 14
+
+
+@dataclass(frozen=True)
+class ReplayProgram:
+    actions: np.ndarray
+    lengths: np.ndarray
+    pot_pose: np.ndarray
+    cooktop_pose: np.ndarray
+
+    def __post_init__(self) -> None:
+        if self.actions.ndim != 3 or self.actions.shape[2] != ACTION_SIZE:
+            raise ValueError(f"actions has shape {self.actions.shape}, expected (sequences, steps, {ACTION_SIZE})")
+        sequences, steps, _ = self.actions.shape
+        for name, shape in (("lengths", (sequences,)), ("pot_pose", (sequences, 4, 4)),
+                            ("cooktop_pose", (sequences, 4, 4))):
+            if getattr(self, name).shape != shape:
+                raise ValueError(f"{name} has shape {getattr(self, name).shape}, expected {shape}")
+        bad = [int(length) for length in self.lengths if not 1 <= length <= steps]
+        if bad:
+            raise ValueError(f"lengths {bad} are not from 1 to {steps}")
+
+
+def read_replay_program(path: Path) -> ReplayProgram:
+    keys = [field.name for field in fields(ReplayProgram)]
+    with np.load(path) as data:
+        missing = sorted(set(keys) - set(data.files))
+        if missing:
+            raise ValueError(f"{path} lacks the keys {missing}")
+        return ReplayProgram(**{key: data[key] for key in keys})
 
 
 def add_check_args(parser: argparse.ArgumentParser) -> None:
@@ -58,7 +92,7 @@ def assert_layer_units(stage) -> None:
     layers = [layer for layer in stage.GetUsedLayers() if not layer.anonymous]
     for layer in layers:
         layer_stage = Usd.Stage.Open(layer, Usd.Stage.LoadNone)
-        found = LayerUnits(UsdGeom.GetStageMetersPerUnit(layer_stage), UsdGeom.GetStageUpAxis(layer_stage))
+        found = LayerUnits(UsdGeom.GetStageMetersPerUnit(layer_stage), UpAxis(UsdGeom.GetStageUpAxis(layer_stage)))
         expected = LAYER_UNITS.get(Path(layer.realPath).name, DEFAULT_LAYER_UNITS)
         if found != expected:
             raise CheckFailed(f"{layer.identifier}: expected {expected}, found {found}")
@@ -69,28 +103,34 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
         with np.load(path) as data:
             return {key: data[key] for key in data.files}
-    arrays = {}
     with h5py.File(path, "r") as file:
-        file.visit(lambda key: arrays.update({key: file[key][()]}) if isinstance(file[key], h5py.Dataset) else None)
-    return arrays
+        return dict(read_datasets(file))
 
 
-def differences(first: Path, second: Path) -> list[str]:
-    a, b = read_arrays(first), read_arrays(second)
-    found = [f"{first.name}: key {key} is in only one file" for key in sorted(a.keys() ^ b.keys())]
+def read_datasets(group: h5py.Group):
+    for item in group.values():
+        if isinstance(item, h5py.Dataset):
+            yield item.name.removeprefix("/"), item[()]
+        else:
+            yield from read_datasets(item)
+
+
+def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> list[str]:
+    found = [f"{name}: key {key} is in only one file" for key in sorted(a.keys() ^ b.keys())]
     for key in sorted(a.keys() & b.keys()):
         x, y = np.asarray(a[key]), np.asarray(b[key])
         if x.shape != y.shape or x.dtype != y.dtype:
-            found.append(f"{first.name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
+            found.append(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
         elif x.tobytes() != y.tobytes():
             x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
             index = np.unravel_index(np.flatnonzero((x_bytes != y_bytes).any(axis=1))[0], x.shape)
-            found.append(f"{first.name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}")
+            found.append(f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}")
     return found
 
 
 def compare_dirs(names: list[str], first: Path, second: Path) -> int:
-    found = [line for name in names for line in differences(first / name, second / name)]
+    found = [line for name in names
+             for line in compare_arrays(name, read_arrays(first / name), read_arrays(second / name))]
     for line in found:
         print(f"[CHECK] differs {line}")
     print(f"[CHECK] {'FAIL' if found else 'PASS'}: {len(found)} values differ")
@@ -119,8 +159,8 @@ def finish(args: argparse.Namespace, names: list[str], output_dir: Path) -> int:
     return compare_dirs(names, output_dir, GOLDEN_DIR)
 
 
-def run_twice(names: list[str]) -> int:
-    argv = [arg for arg in sys.argv if arg != "--repeat"]
+def run_twice(names: list[str], argv: list[str]) -> int:
+    argv = [arg for arg in argv if arg != "--repeat"]
     with tempfile.TemporaryDirectory() as root:
         runs = [Path(root) / f"run_{index}" for index in range(2)]
         for run in runs:
