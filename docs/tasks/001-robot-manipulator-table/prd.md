@@ -4,7 +4,7 @@ Reviewed against: none
 
 ## Answer
 
-simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. YAM keeps its current behavior, and no code outside the YAM package depends on the YAM joint order.
+simscale finds each YAM joint, body, articulation, and action column by name, through a manipulator table in the robot config. YAM keeps its current behavior. Outside the YAM package, only the YAM hardware code and the YAM baseline checks depend on the YAM joint order.
 
 ## Problem
 
@@ -41,6 +41,7 @@ The YAM manipulator table holds all YAM-specific joint names, body names, and ar
 - The OpenArm robot, its assets, and its actuator model.
 - The choice of a robot by name in the task config or on the command line.
 - `packages/joylo`, `packages/robot_control`, and `scripts/run_yam_hardware.py`. They drive only the YAM hardware, so the YAM joint order is correct there. T11 does not check them.
+- The YAM baseline checks in `scripts/checks/`. They record the behavior of YAM at `2daf695`, so they name YAM joints and articulations and use YAM widths. T11 does not check them.
 - Quest 3 teleop.
 - New tasks, and changes to the YAM gains or the YAM calibration.
 
