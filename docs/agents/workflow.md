@@ -166,6 +166,7 @@ Do these steps for step 6 of "When you are wrong" in `AGENTS.md`, in the same se
 ## Sessions and subagents
 
 - Run each git and GitHub command from the root of the checkout that holds your change.
+- In a fork, the GitHub CLI can target the parent repo. Before the first GitHub CLI command in a checkout, check that it targets the repo of `origin`.
 - Only the main session opens a gate PR, checks approval, or does the Done state.
 
 ### Session start
