@@ -75,10 +75,13 @@ def replay(output_dir: Path) -> None:
                 targets = []
                 for action in program["actions"][sequence, :length]:
                     recorder.step(torch.as_tensor(action[None], device=env.device))
-                    targets.append([env.scene[arm].actuators.target_command.position.torch[0].cpu().numpy()
+                    targets.append([env.scene[arm].actuators.target_command.position.torch[0].cpu().numpy().copy()
                                     for arm in ("left_arm", "right_arm")])
                 recorder.save_trajectory()
-                outputs[f"joint_targets_{sequence}"] = np.asarray(targets)
+                targets = np.asarray(targets)
+                if len(np.unique(targets.reshape(len(targets), -1), axis=0)) < 2:
+                    raise check_common.CheckFailed(f"Sequence {sequence}: the joint targets do not change")
+                outputs[f"joint_targets_{sequence}"] = targets
         recorder.close()
         np.savez(output_dir / TARGETS_NAME, **outputs)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
