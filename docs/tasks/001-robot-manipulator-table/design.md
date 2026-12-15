@@ -1,10 +1,10 @@
 # 001 Robot manipulator table: design
 
-Reviewed against: `docs/tasks/001-robot-manipulator-table/prd.md` 99f537f2b04eb256e5c0b38784e0432388dbd18f
+Reviewed against: `docs/tasks/001-robot-manipulator-table/prd.md` 7347d3c0367c9e19893694944174dd14d8371dbc
 
 ## Answer
 
-Parse a manipulator table from `simscale/configs/robot/yam.yaml` into frozen records, and resolve names to PhysX indices once at startup. Generic code then reads only the records and the indices. The task has 29 work items that merge in number order. Work items 001.1 to 001.8 add the checks and record the YAM baseline before any refactor. Each later work item passes all of them.
+The shared code reads the manipulator table as frozen records and resolves names to PhysX indices once at startup. The 29 work items merge in number order, with the YAM baseline and T11 checks first.
 
 ## Data shapes
 
@@ -72,7 +72,7 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 
 | Design | Cost | Label |
 | --- | --- | --- |
-| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 5,600 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
+| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 6,000 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
 | B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each of the 430 sites that the T11 rules find on `origin/main` still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
@@ -80,7 +80,7 @@ A prototype of the T11 rules below ran on `origin/main` at `d1d1146`. It found 4
 
 ## Chosen design and why
 
-In design A, a new robot edits no Python file outside its robot package for joint, body, articulation, or action access. That is T11, and only design A meets it. The choice of a robot by name is out of scope, as `prd.md` says. So the YAM scene imports the YAM articulation builder, and the task adds no robot registry. `AGENTS.md` forbids a factory with 1 user. In A, each joint and body name has one owner, the table, and each index has one place that makes it, `resolve_indices`. A wrong name fails at startup, as R5 asks. B and C keep the YAM facts at each site, so a new robot still edits generic code.
+In design A, a developer can add a robot without changing shared code for joint, body, articulation, or action access. R3 in `prd.md` defines the shared code. Only design A meets T11. The choice of a robot by name is out of scope, as `prd.md` says. So the YAM scene imports the YAM articulation builder, and the task adds no robot registry. `AGENTS.md` forbids a factory with 1 user. In A, each joint and body name has one owner, the table, and each index has one place that makes it, `resolve_indices`. A wrong name fails at startup, as R5 asks. B and C keep the YAM facts at each site, so a new robot still edits generic code.
 
 The stack branches `stack/03` to `stack/21` on `origin` hold a first version of design A. The work items reuse that code with these changes:
 
@@ -107,10 +107,13 @@ T9 asks that closure is 0 at open and 1 at closed. No code in this task needs a 
 | `simscale/configs/tasks/*.yaml` | Task settings. A task file may name YAM joints and articulations, because it is a YAM task config. | No |
 | `simscale/robot/manipulator.py` | The records, `resolve_indices`, `ActionLayout`, and the data-file key formats. It imports no Isaac Lab module. | No |
 | `simscale/robot/spec.py` | `RobotSpec`. It reads the robot YAML and builds the records. It checks the table names against the robot USD. | Yes. This is the only parser of the robot YAML. |
-| `simscale/robot/yam/` | The YAM articulation builder and YAM asset files. In Python, YAM names appear only here. | No |
+| `simscale/robot/yam/` | The YAM articulation builder and YAM asset files. | No |
 | `simscale/robot/robot.py` | The runtime arms. It calls `resolve_indices` once at startup. | No |
-| Other Python files under `simscale/` and `scripts/` | Read records from `RobotSpec`, indices from the runtime arms, and names from the configs. | No |
-| `scripts/checks/` | The Isaac Sim checks, their golden files, and the vendored demo data. | Yes. Each check reads its inputs and golden files. |
+| Other shared modules outside `scripts/checks/` | Read records from `RobotSpec`, indices from the runtime arms, and names from the configs. | No |
+| `scripts/checks/check_yam_*.py` | The YAM checks. They can use YAM names and fixed positions to check the table against the baseline. | Yes. Each reads its inputs and any golden files. |
+| `scripts/checks/check_common.py` | Shared checks of input arrays, layer units, and recorded values. | Yes. It reads the replay program and recorded files. |
+| `scripts/checks/run_yam_baseline.py` | Runs the YAM checks by filename in separate processes. | Yes. It reads command-line options. |
+| `scripts/checks/check_robot_timing.py` | Checks the timing of YAM and a test robot through the shared code. | No |
 
 `packages/joylo`, `packages/robot_control`, and `scripts/run_yam_hardware.py` are out of scope, as `prd.md` says. T11 does not check them.
 
@@ -139,6 +142,7 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 
 ### Unit tests
 
+- `test_check_common.py` checks replay inputs, layer units, exact array comparisons, and the commands that the baseline runner selects.
 - `test_resolve_indices.py` uses a test robot with 2 manipulators of 7 arm joints each. Its 1 articulation lists the joints as left 1, right 1, left 2, right 2, and so on. A second case uses the 2 YAM articulations and a missing name in each one.
 - For T8, `test_robot_table.py` parses a YAM table with a wrong joint name on the left and a wrong body name on the right. The wrong joint has no gains. It checks that 1 `ValueError` names both names and the joint without gains. It reads `simscale/robot/yam/arm/yam.usd`.
 - `test_gripper.py` builds the YAM gripper, with `open_m` -0.0475 and `closed_m` 0.0, and its mirror, with `open_m` 0.0475 and `closed_m` 0.0. For mirrored inputs, it checks that `grasp_limit_m` gives mirrored positions. It checks that `closure`, `past_limit`, `opens`, `closes`, and `opened_by` give equal results.
@@ -146,7 +150,14 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 
 ### The T11 test
 
-`test_no_fixed_robot_names.py` parses each tracked Python file under `simscale/` and `scripts/` with `ast`. It skips `simscale/robot/yam/` and `scripts/run_yam_hardware.py`. A boundary below means that no letter or digit is right before or after the text. The test reports a site for each node of these 6 kinds.
+`test_no_fixed_robot_names.py` parses each tracked Python file in the shared code with `ast`. It applies the exclusions in R3 before it checks the syntax tree.
+
+- A robot package is `simscale/robot/<robot>/` with a matching `simscale/configs/robot/<robot>.yaml`. The test skips each such package. It still checks shared modules such as `simscale/robot/spec.py`.
+- The test skips `scripts/run_yam_hardware.py` and the YAM checks. The YAM check pattern matches only files directly under `scripts/checks/`. The helper, the runner, and `check_robot_timing.py` remain shared.
+
+An `import` or `from` statement that imports a YAM check fails the test even in a file in `PENDING`. The test checks module names before aliasing. It covers bare and qualified names, relative imports, and imports from the parent package. Running a check by filename does not import it. The scan cannot detect every dynamic import. R3 still forbids dynamic imports of YAM checks in shared code.
+
+A boundary below means that no letter or digit is right before or after the text. The test reports a site for each node of these 6 kinds.
 
 1. A name. This is a string constant that holds a YAM name with a boundary. String constants include docstrings and the text parts of f-strings. The YAM names are these:
    - each joint and body name in `simscale/robot/yam/arm/yam.usd`, except the root body `arm`. These are `joint1` to `joint6`, `rootJoint_arm`, `left_finger`, `right_finger`, `link_1` to `link_6`, `camera_mount`, `camera_frame`, and `camera_d405`.
@@ -189,6 +200,7 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 - PhysX runs on the CPU device with seed 0. A GPU that the locked Isaac Sim version supports renders the cameras with the `isaac_rtx` renderer.
 - The replay, LeRobot, demo, and Mimic generation checks turn the grasp clamp on, so the baseline runs the clamp code. Each other check keeps the clamp setting that its code has at `2daf695`.
 - Each check prints the Isaac Sim version and the GPU model. It passes its exit status to `SimulationApp.close`.
+- A check copies each simulation value it keeps into memory it owns in the statement that reads the value. For example, a later reset must leave the recorded joint targets of every step unchanged.
 - Each check except `check_robot_timing.py` and `check_yam_benchmark.py` compares its outputs with its golden files in `scripts/checks/data/golden/`. The tolerance is 0 for each value.
 - Each baseline work item writes its golden files with `--write-golden`. `--write-golden` exits non-zero when `simscale/` or `scripts/` differ from `2daf695` outside `scripts/checks/`. So each golden file records the code of `2daf695`. No later work item lists a golden file, so no later work item can change one.
 - A work item that renames or deletes a function that a check calls also changes that check, and lists it. It never changes what the check compares.
@@ -204,14 +216,14 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 | `check_yam_demos.py` | `scripts/replay_data.py` in action mode on the vendored teleop demo of each of the 3 tasks, with LeRobot export. | Each value of each export. |
 | `check_yam_mimic.py` | `scripts/mimic/annotate_demos.py` on each vendored teleop demo, `scripts/mimic/generate_dataset.py` with 1 trial on each vendored annotated demo, and the single-env and batched IK of the pot Mimic env. | The subtask boundaries, each generated dataset, and each IK action. |
 | `check_yam_sysid.py` | `scripts/fit_sim_gains_isaaclab.py`: its `--test` recording, and a short fit on a recording of each YAM arm. | The fitted gains and the cost. |
-| `check_yam_viewports.py` | The camera viewports that `scripts/launch_follower.py` opens, so the check needs a display. A pot env reset with domain randomization, the material properties stage, `randomize_robot_arms`, and the robot tint on. | Each viewport renders at least 1 frame in each step. The set of prims under each robot prim root that the properties stage and the tint change. Each robot prim root has at least 1 such prim. |
+| `check_yam_viewports.py` | The camera viewports that `scripts/launch_follower.py` opens, so the check needs a display. A pot env reset with domain randomization, the material properties stage, `randomize_robot_arms`, and the robot tint on. | Each viewport renders at least 1 frame in each step. Each gripper has one grasp beam after a teleoperation step. The set of prims under each robot prim root that the properties stage and the tint change. Each robot prim root has at least 1 such prim. |
 | `check_yam_teleop.py` | The teleop RPC server and the handlers of the portal server, called in-process. The targets are action sequence 0 of `pot_000000.npz`. The portal server binds its socket when it starts, and the check sends no data over it. | Each joint target and each joint position that the RPC returns. |
 | `check_yam_policy.py` | `PotProgram` through `YamActionChunkPolicy`, closed loop, for 1 episode on each of the 3 sequences. | Each action at each step. |
 | `check_robot_timing.py` | The YAM env, and an env for a copy of the YAM spec with `physics_dt_s` 0.001 and `decimation` 25. | The physics time step and the decimation of each running env. The YAM env gives 0.00833333333333 s and 4, and the copy gives 0.001 s and 25. These values come from prd T15 and T16. |
 | `check_yam_overlays.py` | `capture_placements` of `simscale/evaluation/overlays.py` for the pot task, with instance `000000` and base seed 0. | Each pose in `manifest.json`. Each top camera image renders at least 1 frame. |
 | `check_yam_benchmark.py` | `scripts/eval/benchmark_eval_throughput.py` for a few steps, with the tracked pot and cooktop assets of instance `000000` in `objects/`, and 1 captured camera frame. | The exit code is 0, and the captured frame is not empty. It compares no action values. T4 tests the action layout that the script reads after 001.27. |
 
-`scripts/checks/run_yam_baseline.py` runs each check of the table except `check_robot_timing.py`, each in its own process, then the T11 test. It exits non-zero when any one fails. It runs only the checks that exist at its commit. It takes `--only` with a comma-separated list of check names, and `--repeat`, which it passes to each check. The baseline check is this command:
+`scripts/checks/run_yam_baseline.py` runs each available YAM check in a separate process. It then runs T11 if the test exists. The runner exits non-zero if any check or test fails. With `--only`, it runs just the listed checks, given as comma-separated filenames. An unknown or missing filename is an error. The runner passes `--repeat` to each selected YAM check. The following command runs the full baseline.
 
 `uv run --locked python scripts/checks/run_yam_baseline.py`
 
@@ -221,9 +233,9 @@ When a `--repeat` criterion of a baseline work item fails, stop the task. Change
 
 ## Work items
 
-The estimates count added plus deleted lines of code. Each refactor estimate comes from `git diff --numstat` between neighbouring stack branches, changed as the item text says. Each estimate is an `estimate`.
+Each estimate counts added and deleted lines, including tests, check scripts, and changes to `PENDING`. The file lists name the tests that each item adds or changes. An unchanged test adds no lines. The refactor estimates use the differences between adjacent stack branches, with the changes each item describes. All line counts in the work items are estimates unless marked `verified`.
 
-Each work item from 001.9 on has the baseline check as its last criterion. It removes from `PENDING` each file that this table names for it. It also clears each T11 site that its stack change clears.
+Each work item from 001.9 on requires the baseline check. It removes from `PENDING` each file that this table names for it. It also clears each T11 site that its stack change clears.
 
 | Work item | Files that it removes from `PENDING` |
 | --- | --- |
@@ -246,7 +258,9 @@ Each item that removes a file from `PENDING` also lists `tests/test_no_fixed_rob
 
 Branch: `task/001.1-replay-check`
 
-Estimate: 250. The shared check helpers about 65, with the expected units of each layer, the runner about 45, and `check_yam_replay.py` about 140.
+Estimate: 457. At `c30f75b`, PR #84 adds 456 lines, including 107 in `tests/test_check_common.py`. This is `verified` by `git diff --numstat 816a5f1...c30f75b`. The replay check first uses the helpers and gives the runner its first check. A separate helper or runner PR would have no replay to verify against the golden files. [PR #84](https://github.com/Ruofan-AI/simscale/pull/84) records the size exception for this item alone.
+
+`check_yam_replay.py` passes the width of 14 columns from T4 to the shared reader. The reader rejects any other width before replay. The runner lists all planned YAM checks from this item on, so later checks need no runner edits.
 
 Files:
 
@@ -255,11 +269,13 @@ Files:
 - `scripts/checks/check_yam_replay.py`
 - `scripts/checks/data/golden/yam_replay.hdf5`
 - `scripts/checks/data/golden/yam_replay_targets.npz`
+- `tests/test_check_common.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 001.1.1 | 2 runs give equal values. | `uv run --locked python scripts/checks/check_yam_replay.py --headless --repeat` |
 | 001.1.2 | The check passes against its golden files. | `uv run --locked python scripts/checks/check_yam_replay.py --headless` |
+| 001.1.3 | The helpers reject invalid inputs and detect changes in recorded values. | `proposed` `uv run --locked python -m unittest discover -s tests -p test_check_common.py` |
 
 ### Work item 001.2 LeRobot export check
 
@@ -269,7 +285,6 @@ Estimate: 150
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_lerobot.py`
 - `scripts/checks/data/golden/yam_lerobot.npz`
 
@@ -286,7 +301,6 @@ Estimate: 150
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_demos.py`
 - `scripts/checks/data/demos/`
 - `scripts/checks/data/golden/yam_demos.npz`
@@ -304,7 +318,6 @@ Estimate: 220
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_mimic.py`
 - `scripts/checks/data/golden/yam_mimic.npz`
 
@@ -317,11 +330,10 @@ Files:
 
 Branch: `task/001.5-sysid-viewport-checks`
 
-Estimate: 220. `check_yam_sysid.py` about 130, and `check_yam_viewports.py` about 90.
+Estimate: 240. The sysid check takes about 130 lines and the viewport check about 110, including the grasp beams.
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_sysid.py`
 - `scripts/checks/check_yam_viewports.py`
 - `scripts/checks/data/golden/yam_sysid.npz`
@@ -331,7 +343,7 @@ Files:
 | --- | --- | --- |
 | 001.5.1 | 2 sysid runs give equal values. | `uv run --locked python scripts/checks/check_yam_sysid.py --headless --repeat` |
 | 001.5.2 | The sysid check passes against its golden file. | `uv run --locked python scripts/checks/check_yam_sysid.py --headless` |
-| 001.5.3 | Each viewport renders at least 1 frame in each step, and the randomization targets match the golden file. | `uv run --locked python scripts/checks/check_yam_viewports.py` |
+| 001.5.3 | Each viewport renders at least 1 frame per step. Each gripper has one beam after a teleoperation step. The randomization targets match the golden file. | `uv run --locked python scripts/checks/check_yam_viewports.py` |
 
 ### Work item 001.6 Teleop and policy checks
 
@@ -341,7 +353,6 @@ Estimate: 210. `check_yam_teleop.py` about 100, and `check_yam_policy.py` about 
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_teleop.py`
 - `scripts/checks/check_yam_policy.py`
 - `scripts/checks/data/golden/yam_teleop.npz`
@@ -349,8 +360,8 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 001.6.1 | 2 runs of each check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only teleop,policy --repeat` |
-| 001.6.2 | Both checks pass against their golden files. | `uv run --locked python scripts/checks/run_yam_baseline.py --only teleop,policy` |
+| 001.6.1 | 2 runs of each check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_teleop.py,check_yam_policy.py --repeat` |
+| 001.6.2 | Both checks pass against their golden files. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_teleop.py,check_yam_policy.py` |
 
 ### Work item 001.7 Overlay and benchmark checks
 
@@ -360,31 +371,32 @@ Estimate: 150. `check_yam_overlays.py` about 90, and `check_yam_benchmark.py` ab
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `scripts/checks/check_yam_overlays.py`
 - `scripts/checks/check_yam_benchmark.py`
 - `scripts/checks/data/golden/yam_overlays.npz`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 001.7.1 | 2 runs of the overlay check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only overlays --repeat` |
-| 001.7.2 | Both checks pass. | `uv run --locked python scripts/checks/run_yam_baseline.py --only overlays,benchmark` |
+| 001.7.1 | 2 runs of the overlay check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_overlays.py --repeat` |
+| 001.7.2 | Both checks pass. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_overlays.py,check_yam_benchmark.py` |
 
 ### Work item 001.8 T11 test
 
 Branch: `task/001.8-t11-test`
 
-Estimate: 200. The 6 rules about 130, `PENDING` 34, and the rest about 36.
+Estimate: 250. The six site rules take about 130 lines and `PENDING` takes 34. File selection, import checks, and tests take the remaining 86.
+
+The test uses sample paths and source text to check both sides of R3. It accepts a YAM name in a robot package and a YAM check. It reports the same name in a shared helper, the runner, and the timing check. It rejects imports of a YAM check with or without an alias, even in `PENDING`.
 
 Files:
 
-- `scripts/checks/run_yam_baseline.py`
 - `tests/test_no_fixed_robot_names.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 001.8.1 | The test passes with all 34 files in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
+| 001.8.3 | The scope and import cases match R3. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
@@ -432,7 +444,7 @@ Files:
 
 Branch: `task/001.11-articulation-builder`
 
-Estimate: 225, from `stack/05` (185) without its robot registry. It adds the `usd_path` of each articulation and the check of the table names against the USD. It also adds the gains and effort check, the effort limits in `yam.yaml`, and the README lines. The YAM scene imports the YAM articulation builder.
+Estimate: 245. This includes about 40 lines for T8 and the change to `PENDING`. The builder starts from `stack/05` without its robot registry. It adds the `usd_path` of each articulation and the check of the table names against the USD. It also adds the gains and effort check, the effort limits in `yam.yaml`, and the README lines. The YAM scene imports the YAM articulation builder.
 
 Files:
 
@@ -475,7 +487,7 @@ Files:
 
 Branch: `task/001.13-grasp-runtime-arm`
 
-Estimate: 80, the `grasp.py` part of `stack/07`.
+Estimate: 80, the `grasp.py` part of `stack/07`. No new test is needed. The viewport check counts the grasp beams, and the mug and drawer demos exercise the two grasp assists.
 
 Files:
 
@@ -489,7 +501,7 @@ Files:
 
 Branch: `task/001.14-sysid-table`
 
-Estimate: 267, from `stack/06`. It is above 250 because 217 of its lines delete the old sysid arm code. `AGENTS.md` asks to delete code that the change makes unused in the same change. It keeps each command-line option of `scripts/fit_sim_gains_isaaclab.py` that `check_yam_sysid.py` uses.
+Estimate: 267, from `stack/06`. It is above 250 because 217 of its lines delete the old sysid arm code. `AGENTS.md` asks to delete code that the change makes unused in the same change. It keeps each command-line option of `scripts/fit_sim_gains_isaaclab.py` that `check_yam_sysid.py` uses. No new test is needed. The sysid check compares fitted gains and cost, and the demo check replays recorded actions.
 
 Files:
 
@@ -514,7 +526,7 @@ Files:
 
 Branch: `task/001.15-sysid-width`
 
-Estimate: 180. It clears each T11 site in the 3 Python files below. Examples are `simscale/sysid/isaaclab.py:55`, `simscale/sysid/numerics.py:46`, and `scripts/fit_sim_gains_isaaclab.py:85-95`. The `--test` recording of `fit_sim_gains_isaaclab.py` excites 2 joints by position and starts from 12 positional gains. Their joint names, excitation values, and gains move to a `sysid_test` block of `yam.yaml` with the same values, so the sysid golden file stays valid. `RobotSpec` parses that block. The plot grid `plt.subplots(2, 3)` at `:160` takes its size from the arm joint count. `ArmRollout` sets `num_envs` from the arm joint count, where `origin/stack/06-sysid-table:simscale/sysid/isaaclab.py:23` has the default 13. The retry count `range(6)` at `simscale/sysid/numerics.py:104` becomes `DAMPING_RETRIES` with the same value.
+Estimate: 215. This includes 32 lines for the input tests and 3 deletions from `PENDING`. It clears the T11 sites in the three files that this item removes from `PENDING`. Examples are `simscale/sysid/isaaclab.py:55`, `simscale/sysid/numerics.py:46`, and `scripts/fit_sim_gains_isaaclab.py:85-95`. The `--test` recording of `fit_sim_gains_isaaclab.py` excites 2 joints by position and starts from 12 positional gains. The `sysid_test` block of `yam.yaml` holds the same joint names, excitation values, and gains. This preserves the sysid golden file. `RobotSpec` parses that block. The plot grid at `scripts/fit_sim_gains_isaaclab.py:160` takes its size from the arm joint count. `ArmRollout` sets `num_envs` from the arm joint count, where `origin/stack/06-sysid-table:simscale/sysid/isaaclab.py:23` has the default 13. The retry count `range(6)` at `simscale/sysid/numerics.py:104` becomes `DAMPING_RETRIES` with the same value.
 
 Files:
 
@@ -523,17 +535,19 @@ Files:
 - `scripts/fit_sim_gains_isaaclab.py`
 - `simscale/configs/robot/yam.yaml`
 - `simscale/robot/spec.py`
+- `tests/test_robot_table.py`
 - `tests/test_no_fixed_robot_names.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 001.15.1 | The baseline check passes. Its sysid check runs each changed file. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
+| 001.15.1 | The baseline check passes. Its sysid check runs each changed production module. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
+| 001.15.2 | The parser rejects a `sysid_test` joint that the table does not name. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 
 ### Work item 001.16 Action and observation terms from the table
 
 Branch: `task/001.16-configure-robot`
 
-Estimate: 175, from `stack/08`. The observation keys come from `simscale/robot/manipulator.py`, which owns the data-file key formats.
+Estimate: 175, from `stack/08`. The observation keys come from `simscale/robot/manipulator.py`, which owns the data-file key formats. No new test is needed. The replay check compares joint targets and recorded observations at each step.
 
 Files:
 
@@ -550,7 +564,7 @@ Files:
 
 Branch: `task/001.17-robot-events`
 
-Estimate: 160, from `stack/09`, plus the docstring site that remains in `yam_bimanual_env_cfg.py`. `stack/09` changes the order of the reset events, and resets 6 joints of each arm in place of 8. That changes the seeded object poses. This item keeps the order and the joints of the reset events at `2daf695`, so each check that resets an env matches its golden files.
+Estimate: 161, including one deletion from `PENDING`. The event changes come from `stack/09`, plus the docstring site that remains in `yam_bimanual_env_cfg.py`. `stack/09` changes the order of the reset events, and resets 6 joints of each arm in place of 8. That changes the seeded object poses. This item keeps the order and the joints of the reset events at `2daf695`, so each check that resets an env matches its golden files. No new test is needed. The demo check compares the exports after reset for all three tasks.
 
 Files:
 
@@ -567,7 +581,7 @@ Files:
 
 Branch: `task/001.18-robot-timing`
 
-Estimate: 205. `stack/10` is 95, the sysid fixes are about 15, and `check_robot_timing.py` is about 95. The sysid fixes read the time step from `RobotSpec.simulation`. They also replace each built name `f"{side}_arm"` in `simscale/sysid/task_settings.py` with `RobotSpec.manipulator_for`.
+Estimate: 206, including one deletion from `PENDING`. `stack/10` is 95 including the config test, the sysid fixes are about 15, and `check_robot_timing.py` is about 95. The sysid fixes read the time step from `RobotSpec.simulation`. They also replace each built name `f"{side}_arm"` in `simscale/sysid/task_settings.py` with `RobotSpec.manipulator_for`.
 
 Files:
 
@@ -596,7 +610,7 @@ Files:
 
 Branch: `task/001.19-env-step-layout`
 
-Estimate: 220, from `stack/11` (134) plus `ActionLayout`, `set_mirror_targets`, and the test. `stack/11` deletes `YamRobot`, and the env builds `BimanualRobot` with the YAM spec. `README.md:1105`, `:1107`, `:1157`, `:1245`, `:1247`, `:1249`, and `media/robot_model.svg` name `YamRobot`, so this item changes them. The figure loses the `YamRobot` box, about 10 lines. `README.md` is a document, so its lines count as zero.
+Estimate: 240. Allow 134 lines for `stack/11`, 56 for `ActionLayout` and `set_mirror_targets`, 40 for tests, and 10 for the figure. `stack/11` deletes `YamRobot`, and the env builds `BimanualRobot` with the YAM spec. This item updates the `YamRobot` references in `README.md` and `media/robot_model.svg`. The figure loses the `YamRobot` box, about 10 lines. `README.md` is a document, so its lines count as zero.
 
 Files:
 
@@ -608,7 +622,6 @@ Files:
 - `simscale/robot/yam/__init__.py`
 - `simscale/robot/yam/yam.py`
 - `tests/test_action_layout.py`
-- `tests/test_no_fixed_robot_names.py`
 - `README.md`
 - `media/robot_model.svg`
 
@@ -621,7 +634,7 @@ Files:
 
 Branch: `task/001.20-mimic-eef`
 
-Estimate: 245, from `stack/12` and `stack/13` without the direction compares that 001.9 moved. It adds `eef_pose_w` and `measured_action` to the runtime arms with their first callers. It writes `self.robot.arm(Side.LEFT)` and `self.robot.arm(Side.RIGHT)` where the stack writes `self.robot.left_arm` and `self.robot.right_arm`. It also does this at `put_charger_in_drawer_manager.py:450`. It clears the docstring sites that remain in `robot.py` and `grasp.py`. It rewrites the quaternion index `[6, 3, 4, 5]` at `simscale/evaluation/overlays.py:63` without a width constant.
+Estimate: 245, including 7 deletions from `PENDING`. The code comes from `stack/12` and `stack/13` without the direction compares that 001.9 moved. It adds `eef_pose_w` and `measured_action` to the runtime arms with their first callers. It writes `self.robot.arm(Side.LEFT)` and `self.robot.arm(Side.RIGHT)` where the stack writes `self.robot.left_arm` and `self.robot.right_arm`. It also does this at `put_charger_in_drawer_manager.py:450`. It clears the docstring sites that remain in `robot.py` and `grasp.py`. It rewrites the quaternion index `[6, 3, 4, 5]` at `simscale/evaluation/overlays.py:63` without a width constant. No new test is needed. The Mimic check compares generated trajectories and the overlay check compares poses.
 
 Files:
 
@@ -644,7 +657,7 @@ Files:
 
 Branch: `task/001.21-mimic-batched-ik`
 
-Estimate: 108, from `stack/14`.
+Estimate: 108, from `stack/14`. No new test is needed. The Mimic check compares the action from batched IK.
 
 Files:
 
@@ -658,7 +671,7 @@ Files:
 
 Branch: `task/001.22-mimic-single-ik`
 
-Estimate: 245, from `stack/15` (200) and `stack/36` (42), plus the `PHYSX_BASE_DOF` name, which `NOT_WIDTHS` lists.
+Estimate: 247, including 2 deletions from `PENDING`. The code comes from `stack/15` (200) and `stack/36` (42), plus the `PHYSX_BASE_DOF` name, which `NOT_WIDTHS` lists. No new test is needed. The Mimic check compares single-env IK actions and generated trajectories.
 
 Files:
 
@@ -674,7 +687,7 @@ Files:
 
 Branch: `task/001.23-teleop-rpc-layout`
 
-Estimate: 196, from `stack/16`, plus the 3 docstring sites that remain in `teleop_server.py`, plus 10 lines in the teleop check. `stack/16` replaces the RPC methods `get_left_joint_pos`, `get_right_joint_pos`, `get_left_gripper_pos`, and `get_right_gripper_pos` with `get_joint_pos` and `measured_action`. It also deletes the portal handler `_joint_positions`. The teleop check calls them, so this item moves the check to their replacements.
+Estimate: 199, including 3 deletions from `PENDING`. The code comes from `stack/16`, plus the 3 docstring sites that remain in `teleop_server.py`, plus 10 lines in the teleop check. `stack/16` replaces the RPC methods `get_left_joint_pos`, `get_right_joint_pos`, `get_left_gripper_pos`, and `get_right_gripper_pos` with `get_joint_pos` and `measured_action`. It also deletes the portal handler `_joint_positions`. The teleop check calls them, so this item moves the check to their replacements. No new test is needed. The teleop check compares the same targets and positions through the new methods.
 
 Files:
 
@@ -692,7 +705,7 @@ Files:
 
 Branch: `task/001.24-viewports-replay`
 
-Estimate: 206, from `stack/17` (110) and `stack/19` (66), plus the prim roots in `simscale/domain_randomization/events.py:743` (about 30).
+Estimate: 210, including 4 deletions from `PENDING`. The changes from `stack/17` and `stack/19` account for 176 lines. The prim roots in `simscale/domain_randomization/events.py` add about 30. No new test is needed. The viewport check covers cameras and randomization targets. The demo check compares replayed exports.
 
 Files:
 
@@ -712,7 +725,7 @@ Files:
 
 Branch: `task/001.25-lerobot-layout`
 
-Estimate: 212, from `stack/20` (193) plus the `ActionLayout` name and segment methods, and the docstring site that remains in `yam_bimanual_env.py`.
+Estimate: 244, including 30 lines for action layout tests and 2 deletions from `PENDING`. The code comes from `stack/20` (193) plus the `ActionLayout` name and segment methods, and the docstring site that remains in `yam_bimanual_env.py`.
 
 Files:
 
@@ -733,7 +746,7 @@ Files:
 
 Branch: `task/001.26-policy-layout`
 
-Estimate: 190. The YAM parts of `stack/61` are about 150, and the YAM part of its `tests/test_policy_wrapper.py` is about 40. The OpenArm lines of `stack/61` stay out.
+Estimate: 192, including 2 deletions from `PENDING`. The YAM parts of `stack/61` are about 150, and the YAM part of its `tests/test_policy_wrapper.py` is about 40. The OpenArm lines of `stack/61` stay out.
 
 Files:
 
@@ -751,7 +764,7 @@ Files:
 
 Branch: `task/001.27-delete-yam-action-layout`
 
-Estimate: 95, from `stack/18`.
+Estimate: 95, from `stack/18`. No new test is needed. The benchmark check runs the last caller with the new layout. T4 checks the YAM action columns.
 
 Files:
 
@@ -770,7 +783,7 @@ Files:
 
 Branch: `task/001.28-drop-side-keys`
 
-Estimate: 155. `stack/21` is 283, but the earlier work items delete the accessors and keys that they make unused. This item deletes only what remains. It reads the drawer arm at `put_charger_in_drawer_manager_cfg.py:204` with `spec.manipulator_for(Side.RIGHT)`, where `stack/21` writes `spec.manipulator("right_arm")`. It clears the 3 docstring sites that remain in `spec.py`.
+Estimate: 157, including 2 deletions from `PENDING`. `stack/21` is 283, but the earlier work items delete the accessors and keys that they make unused. This item deletes only what remains. It reads the drawer arm at `put_charger_in_drawer_manager_cfg.py:204` with `spec.manipulator_for(Side.RIGHT)`, where `stack/21` writes `spec.manipulator("right_arm")`. It clears the 3 docstring sites that remain in `spec.py`. No new test is needed. The robot table tests read the revised config, and the demo check covers all three tasks.
 
 Files:
 
@@ -789,7 +802,7 @@ Files:
 
 Branch: `task/001.29-no-fixed-names`
 
-Estimate: 175. The sites that no stack branch fixes are about 140, and the empty `PENDING` is about 10. It deletes the `left_arm` and `right_arm` attributes of `BimanualRobot`, about 15. 001.20 moves their last caller outside `bimanual_robot.py`, and this item changes `is_grasping` at `bimanual_robot.py:42-43`. The YAM joint target `fixed_joint_target` at `put_charger_in_drawer_mimic_env_cfg.py:156` moves to `put_charger_in_drawer.yaml` as a map from joint name to angle. `README.md:1245` names the deleted attributes, so this item changes it.
+Estimate: 175. The sites that no stack branch fixes are about 140, and the empty `PENDING` is about 10. It deletes the `left_arm` and `right_arm` attributes of `BimanualRobot`, about 15. 001.20 moves their last caller outside `bimanual_robot.py`, and this item changes `is_grasping` at `bimanual_robot.py:42-43`. The YAM joint target `fixed_joint_target` at `put_charger_in_drawer_mimic_env_cfg.py:156` moves to `put_charger_in_drawer.yaml` as a map from joint name to angle. `README.md:1245` names the deleted attributes, so this item changes it. No new test is needed. T11 checks every shared file with `PENDING` empty. The Mimic check compares generated trajectories for all three tasks.
 
 Files:
 
