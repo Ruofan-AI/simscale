@@ -1,4 +1,3 @@
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,9 +5,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "checks"))
-import check_common
-import run_yam_baseline
+from scripts.checks import check_common, run_yam_baseline
 
 
 class CompareArraysTest(unittest.TestCase):
@@ -43,8 +40,11 @@ class CompareArraysTest(unittest.TestCase):
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
             for run, value in (("first", 1.0), ("second", 2.0)):
-                Path(root, run).mkdir()
-                with h5py.File(Path(root, run, "out.hdf5"), "w") as file:
+                path = Path(root, run, "out.hdf5")
+                self.assertTrue(path.parent.resolve().is_relative_to(Path(root).resolve()))
+                path.parent.mkdir()
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                with h5py.File(path, "w") as file:
                     file["data/demo_0/actions"] = np.array([value])
             self.assertEqual(check_common.compare_dirs(["out.hdf5"], Path(root, "first"), Path(root, "second")), 1)
 
@@ -60,20 +60,26 @@ class LayerUnitsTest(unittest.TestCase):
 
 
 class ReplayProgramTest(unittest.TestCase):
-    def read(self, **changes: np.ndarray):
+    def read(self, expected_width: int = 14, **changes: np.ndarray | None):
         arrays = {"actions": np.zeros((3, 5, 14)), "lengths": np.array([5, 4, 1]),
                   "pot_pose": np.zeros((3, 4, 4)), "cooktop_pose": np.zeros((3, 4, 4))} | changes
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "program.npz")
+            self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
             np.savez(path, **{key: value for key, value in arrays.items() if value is not None})
-            return check_common.read_replay_program(path)
+            return check_common.read_replay_program(path, expected_width)
 
     def test_valid_program_is_read(self):
         np.testing.assert_array_equal(self.read().lengths, [5, 4, 1])
+        self.assertEqual(self.read(7, actions=np.zeros((3, 5, 7))).actions.shape, (3, 5, 7))
 
     def test_bad_values_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.read(0, actions=np.zeros((3, 5, 0)))
         for name, value in [("actions", None), ("actions", np.zeros((3, 5, 7))), ("lengths", np.array([5, 4])),
                             ("pot_pose", np.zeros((3, 4, 3))), ("cooktop_pose", np.zeros((2, 4, 4))),
+                            ("lengths", np.array([5, 4, 1.5])),
+                            ("lengths", np.array([5, 4, 1], dtype="timedelta64[s]")),
                             ("lengths", np.array([5, 4, 0])), ("lengths", np.array([6, 4, 1]))]:
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                 self.read(**{name: value})

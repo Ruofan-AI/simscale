@@ -21,6 +21,7 @@ The answer is the result, the decision, or the failure that the reader needs. Ja
 - Rules win in this order: this file, then `docs/agents/`, then any other source, such as a skill.
 - A `docs/agents/` file can name an exception to a rule of this file. The exception wins over that rule.
 - When a request from the human conflicts with a rule, name the rule and ask the human to confirm.
+- When the human asks you to adopt settings or rules of another repo, list the parts that you will adopt. Include each rule of that repo that the adopted settings depend on. Before you adopt them, ask the human to confirm the list. Then add or leave out a part only when the human confirms it.
 - When two rules conflict and neither source wins, quote both and ask the human which one to follow. Then propose a change that removes the conflict.
 - Each time before you do what a row below names, read the files in that row:
 
@@ -103,6 +104,7 @@ Make the code correct first, then small, then fast. Follow the names and pattern
 - Before a command that deletes uncommitted work, list what it will delete. When the command has a dry run, use it with the same options. When the list holds a change that you did not make, ask the human first.
 - A shared command is one whose result other people can see, such as a push or a new PR. Before a shared command, check that each command it depends on exited with code 0 and gave the expected output.
 - Run a command that deletes uncommitted work, or a shared command, by itself, not joined to other commands.
+- Use no `git stash`. All worktrees of a repo share one stash list. A stash in one worktree can move its work to another worktree.
 - Stop only a process that you started. Stop it by its process ID.
 - When the same git or GitHub command fails three times in a row, stop the work that needs it. Tell the human the command and the error.
 - Write no path that is true only on one machine or for one person. Write a path inside the repo relative to the repo root. Write a path outside the repo as the `docs/agents/` file of its tool gives it. When that file gives none, ask the human.

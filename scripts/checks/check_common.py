@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
-from dataclasses import dataclass, fields
+from dataclasses import InitVar, dataclass, fields
 from pathlib import Path
 
 import h5py
@@ -42,7 +42,6 @@ LAYER_UNITS = {
     "gate_vertical_bar.usd": LayerUnits(0.01, UpAxis.Y),
 }
 DEFAULT_LAYER_UNITS = LayerUnits(1.0, UpAxis.Z)
-ACTION_SIZE = 14
 
 
 @dataclass(frozen=True)
@@ -51,33 +50,39 @@ class ReplayProgram:
     lengths: np.ndarray
     pot_pose: np.ndarray
     cooktop_pose: np.ndarray
+    expected_width: InitVar[int]
 
-    def __post_init__(self) -> None:
-        if self.actions.ndim != 3 or self.actions.shape[2] != ACTION_SIZE:
-            raise ValueError(f"actions has shape {self.actions.shape}, expected (sequences, steps, {ACTION_SIZE})")
+    def __post_init__(self, expected_width: int) -> None:
+        if expected_width <= 0:
+            raise ValueError(f"expected_width must be positive, found {expected_width}")
+        if self.actions.ndim != 3 or self.actions.shape[2] != expected_width:
+            raise ValueError(f"actions has shape {self.actions.shape}, expected (sequences, steps, {expected_width})")
         sequences, steps, _ = self.actions.shape
         for name, shape in (("lengths", (sequences,)), ("pot_pose", (sequences, 4, 4)),
                             ("cooktop_pose", (sequences, 4, 4))):
             if getattr(self, name).shape != shape:
                 raise ValueError(f"{name} has shape {getattr(self, name).shape}, expected {shape}")
+        if self.lengths.dtype.kind not in ("i", "u"):
+            raise ValueError(f"lengths must have an integer dtype, found {self.lengths.dtype}")
         bad = [int(length) for length in self.lengths if not 1 <= length <= steps]
         if bad:
             raise ValueError(f"lengths {bad} are not from 1 to {steps}")
 
 
-def read_replay_program(path: Path) -> ReplayProgram:
+def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
     keys = [field.name for field in fields(ReplayProgram)]
     with np.load(path) as data:
         missing = sorted(set(keys) - set(data.files))
         if missing:
             raise ValueError(f"{path} lacks the keys {missing}")
-        return ReplayProgram(**{key: data[key] for key in keys})
+        return ReplayProgram(expected_width=expected_width, **{key: data[key] for key in keys})
 
 
 def add_check_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--repeat", action="store_true", help="Run the check twice and compare the runs.")
-    parser.add_argument("--write-golden", action="store_true", help="Write the golden files.")
-    parser.add_argument("--output-dir", type=Path, help="Only write the outputs to this folder.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--repeat", action="store_true", help="Run the check twice and compare the runs.")
+    mode.add_argument("--write-golden", action="store_true", help="Write the golden files.")
+    mode.add_argument("--output-dir", type=Path, help="Write outputs to a new folder without comparing them.")
 
 
 def print_platform() -> None:

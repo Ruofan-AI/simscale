@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
@@ -370,7 +370,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -621,7 +621,7 @@ name = "cryptography"
 version = "50.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/bb/ad/5d6702db60b1e40b41ef513b6967ff5848f307d50f8449baf1634f5908f1/cryptography-50.0.1.tar.gz", hash = "sha256:5dd9bda1c12b4162f6ff568eeb5e0ff956c28d14406e875cfe8a63a2d414ff20", size = 880381, upload-time = "2026-08-25T19:45:45.499Z" }
 wheels = [
@@ -1418,7 +1418,7 @@ dependencies = [
     { name = "matplotlib" },
     { name = "meshio" },
     { name = "newton", version = "1.6.1", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "extra == 'group-8-simscale-newton-base'" },
-    { name = "newton", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "(extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base') or (extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base')" },
+    { name = "newton", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "(extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base') or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
     { name = "newton", version = "1.9.0.dev0", source = { git = "https://github.com/newton-physics/newton.git?rev=d31603ff5e8389d1d6b2a5daef6ea2cb074c26ff#d31603ff5e8389d1d6b2a5daef6ea2cb074c26ff" }, extra = ["sim"], marker = "extra == 'extra-8-simscale-newton-cameras'" },
     { name = "newton-usd-schemas" },
     { name = "numba" },
@@ -1590,7 +1590,7 @@ dependencies = [
     { name = "nest-asyncio" },
     { name = "networkx" },
     { name = "newton", version = "1.6.1", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "extra == 'group-8-simscale-newton-base'" },
-    { name = "newton", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "(extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base') or (extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base')" },
+    { name = "newton", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, extra = ["sim"], marker = "(extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base') or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
     { name = "newton", version = "1.9.0.dev0", source = { git = "https://github.com/newton-physics/newton.git?rev=d31603ff5e8389d1d6b2a5daef6ea2cb074c26ff#d31603ff5e8389d1d6b2a5daef6ea2cb074c26ff" }, extra = ["sim"], marker = "extra == 'extra-8-simscale-newton-cameras'" },
     { name = "newton-usd-schemas" },
     { name = "numpy-stl" },
@@ -1752,7 +1752,7 @@ source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
     { name = "isaacsim-robot-motion" },
     { name = "isaacsim-sensor" },
-    { name = "onnxruntime" },
+    { name = "onnxruntime-gpu" },
     { name = "py-trees" },
     { name = "pydot" },
     { name = "pyparsing" },
@@ -2468,7 +2468,7 @@ resolution-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "warp-lang", marker = "(extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base') or (extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base')" },
+    { name = "warp-lang", marker = "(extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base') or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0f/c9/699c3df965c558e28a786906ba00bb24c182880fa2b5e21e78627ef0008e/newton-1.8.0-py3-none-any.whl", hash = "sha256:f17435c1a8bc6451acd5306ce00e296e7c6931eb8b9d9d61e44e876b2cd9caa2", size = 8609387, upload-time = "2026-11-11T15:50:49.648Z" },
@@ -2476,8 +2476,8 @@ wheels = [
 
 [package.optional-dependencies]
 sim = [
-    { name = "mujoco", marker = "(extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base') or (extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base')" },
-    { name = "mujoco-warp", marker = "(extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base') or (extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base')" },
+    { name = "mujoco", marker = "(extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base') or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
+    { name = "mujoco-warp", marker = "(extra != 'extra-8-simscale-newton-cameras' and extra != 'group-8-simscale-newton-base') or (extra == 'extra-8-simscale-newton-cameras' and extra == 'group-8-simscale-newton-base')" },
 ]
 
 [[package]]
@@ -2753,7 +2753,7 @@ wheels = [
 ]
 
 [[package]]
-name = "onnxruntime"
+name = "onnxruntime-gpu"
 version = "1.26.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
@@ -2763,7 +2763,7 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7c/43/2a4e04f8dbeffad19bbcced4bcd4289bf478921518437404d6b92bdf213b/onnxruntime-1.26.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9b6dd70599005bd1bf29779f04a91978b92b5e719c11a20068a8f8e535f725b6", size = 18185439, upload-time = "2026-05-08T19:07:36.299Z" },
+    { url = "https://files.pythonhosted.org/packages/94/fd/59bee7cffaa435da44fefdeb63e29c61de4dbfa4b279852f59cd02c042ae/onnxruntime_gpu-1.26.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3c01119ed4d9449d60367fa8ccffcd02bd3fe736754284e4b198d131f54edad6", size = 276971796, upload-time = "2026-05-08T19:15:46.192Z" },
 ]
 
 [[package]]
@@ -3707,6 +3707,7 @@ wheels = [
 name = "simscale"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["newton-base"]
 dependencies = [
     { name = "av" },
     { name = "datasets" },

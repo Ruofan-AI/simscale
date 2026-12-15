@@ -1,9 +1,3 @@
-"""Replay the 3 pot action sequences open loop in the YAM env and record them to HDF5.
-
-The check compares each joint target, each HDF5 dataset, the physics time step,
-and the decimation with the golden files in ``scripts/checks/data/golden/``.
-"""
-
 import argparse
 import sys
 import tempfile
@@ -26,17 +20,18 @@ ASSETS = {
     "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000"),
 }
 
-parser = argparse.ArgumentParser(description=__doc__)
+parser = argparse.ArgumentParser(
+    description="Replay the three YAM pot sequences and compare targets, HDF5 datasets and timing with the golden files.")
 check_common.add_check_args(parser)
 add_simulation_args(parser)
 parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
 args = parser.parse_args()
-if args.repeat and args.write_golden:
-    parser.error("--repeat and --write-golden exclude each other")
 if args.repeat:
     raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
 if args.write_golden:
     check_common.assert_golden_code()
+if args.output_dir is not None:
+    args.output_dir.mkdir(parents=True)
 simulation_app = launch_app(args)
 
 from simscale.teleoperation.teleop_server import TeleopManagerWrapper
@@ -68,7 +63,7 @@ def replay(output_dir: Path, device: str) -> None:
         recorder.set_recording_assets(ASSETS)
         env.reset(seed=0)
         outputs = {"physics_dt_s": np.float64(env.physics_dt), "decimation": np.int64(env.cfg.decimation)}
-        program = check_common.read_replay_program(PROGRAM)
+        program = check_common.read_replay_program(PROGRAM, expected_width=14)
         for sequence, length in enumerate(program.lengths):
             place_object(env, "pot", program.pot_pose[sequence])
             place_object(env, "cooktop", program.cooktop_pose[sequence])
@@ -95,7 +90,6 @@ try:
     check_common.print_platform()
     with tempfile.TemporaryDirectory() as temporary:
         output_dir = args.output_dir or Path(temporary)
-        output_dir.mkdir(parents=True, exist_ok=True)
         replay(output_dir, args.device)
         exit_code = check_common.finish(args, OUTPUT_NAMES, output_dir)
 finally:

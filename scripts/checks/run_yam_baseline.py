@@ -1,8 +1,3 @@
-"""Run each YAM baseline check that exists, each in its own process, then the T11 test.
-
-The command exits non-zero when any check or the test fails.
-"""
-
 import argparse
 import subprocess
 import sys
@@ -52,7 +47,8 @@ def baseline_commands(existing: tuple[Check, ...], only: list[str] | None, repea
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Run each available YAM check in a separate process, then T11. Exit nonzero on any failure.")
     parser.add_argument("--only", type=lambda text: text.split(","), help="Comma-separated check names to run.")
     parser.add_argument("--repeat", action="store_true", help="Run each check twice and compare the runs.")
     args = parser.parse_args()
