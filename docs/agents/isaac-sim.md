@@ -16,7 +16,7 @@
 
 - An Isaac Sim check is a run of a script in the repo. The run steps the simulation and checks the result. The repo tracks no list of Isaac Sim checks yet.
 - Make each Isaac Sim check exit with a non-zero status when it fails. Pass that status to `SimulationApp.close`, because its fast shutdown ends the process.
-- Before a check runs the next step, copy each tensor value that it keeps. The copy must own its memory, as from `Tensor.clone`. On the CPU, the NumPy array of a tensor shares the memory of the tensor. An in-place write to the tensor then changes the kept value.
+- When a check keeps a value from a simulation buffer, copy it in the statement that reads it. Use a copy that owns its memory, such as one from `Tensor.clone`. A tensor, a Warp array, and their NumPy arrays can share the memory of the buffer. A later write to the buffer then changes the kept value.
 - When the changed code uses rendered images, the check renders. It asserts that each step rendered at least one frame.
 - When the changed code opens or binds a viewport, the check runs with that viewport. It asserts that each viewport rendered at least one frame per step.
 - Use Isaac Sim checks to test the code that imports Isaac Sim or Isaac Lab modules, and each asset that Isaac Sim loads. Assert the units and the up axis of each asset.
