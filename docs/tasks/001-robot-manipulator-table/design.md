@@ -1,6 +1,6 @@
 # 001 Robot manipulator table: design
 
-Reviewed against: `docs/tasks/001-robot-manipulator-table/prd.md` b25492b9316b1f86f599acf5d8ace334689fd938
+Reviewed against: `docs/tasks/001-robot-manipulator-table/prd.md` 99f537f2b04eb256e5c0b38784e0432388dbd18f
 
 ## Answer
 
@@ -596,7 +596,7 @@ Files:
 
 Branch: `task/001.19-env-step-layout`
 
-Estimate: 210, from `stack/11` (134) plus `ActionLayout`, `set_mirror_targets`, and the test.
+Estimate: 220, from `stack/11` (134) plus `ActionLayout`, `set_mirror_targets`, and the test. `stack/11` deletes `YamRobot`, and the env builds `BimanualRobot` with the YAM spec. `README.md:1105`, `:1107`, `:1157`, `:1245`, `:1247`, `:1249`, and `media/robot_model.svg` name `YamRobot`, so this item changes them. The figure loses the `YamRobot` box, about 10 lines. `README.md` is a document, so its lines count as zero.
 
 Files:
 
@@ -609,6 +609,8 @@ Files:
 - `simscale/robot/yam/yam.py`
 - `tests/test_action_layout.py`
 - `tests/test_no_fixed_robot_names.py`
+- `README.md`
+- `media/robot_model.svg`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
