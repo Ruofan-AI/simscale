@@ -1,12 +1,11 @@
 # Commit review
 
-Before each commit, Claude Code and Codex each review the staged changes. The one exception is a merge commit that resolves no conflict.
+Before each commit, Claude Code and Codex each review the staged changes.
 
 ## When to review
 
 - Before each commit, have Claude Code and Codex each review the staged changes.
-- After the checks that `AGENTS.md` names for the commit pass, start the reviews.
-- A merge commit that resolves no conflict needs no review.
+- After you run the checks that `AGENTS.md` names for the commit, start the reviews.
 
 ## How to run the reviewers
 
@@ -22,13 +21,14 @@ Before each commit, Claude Code and Codex each review the staged changes. The on
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
 - Put no finding or conclusion of your own in the brief.
-- When a reviewer exits with an error, or its report fails the check of its brief, do not commit. Tell the human the command and the error.
+- When a reviewer exits with an error, or its report fails the check of its brief, do not commit. Tell the human the command and its output.
 
 ## Findings
 
 - A finding of this review is not a mistake. This is an exception to "When you are wrong" in `AGENTS.md`.
 - When a finding is on a rules file or a gate document, do not fix it now. Give it to the next panel review of that file.
-- The panel review verifies it as one of its own findings.
+- Have the panel verify it as one of its own findings.
 - Fix each other finding that its evidence proves.
+- When the fix is outside the scope of the change, put it into a new work item or a chore.
 - When a fix changes the staged changes, have both reviewers review them again.
 - When you open a PR or push to it, post one PR comment for its new commits. For each commit, give its hash and each finding of each reviewer. Give your action for each finding. When a reviewer found nothing, say so.
