@@ -10,6 +10,10 @@ import tempfile
 from pathlib import Path
 
 import check_common
+import isaaclab.utils.math as pose_math
+import numpy as np
+import torch
+
 from simscale.envs.launcher import add_simulation_args, launch_app
 
 TASK = "PutPotOnCooktop-v0"
@@ -34,10 +38,6 @@ if args.repeat:
 if args.write_golden:
     check_common.assert_golden_code()
 simulation_app = launch_app(args)
-
-import numpy as np
-import torch
-import isaaclab.utils.math as pose_math
 
 from simscale.teleoperation.teleop_server import TeleopManagerWrapper
 from simscale.utils.task_creation import create_task_environment

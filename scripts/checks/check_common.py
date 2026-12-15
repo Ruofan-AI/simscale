@@ -11,6 +11,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
@@ -80,8 +81,6 @@ def add_check_args(parser: argparse.ArgumentParser) -> None:
 
 
 def print_platform() -> None:
-    import torch
-
     print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
     print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
 
