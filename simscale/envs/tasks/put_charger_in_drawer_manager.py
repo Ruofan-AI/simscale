@@ -31,7 +31,6 @@ from simscale.utils.assets import load_asset_size
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.task_logic import check_pick_success
 from simscale.configs import table_position
-from simscale.robot.yam.action import YamActionLayout
 
 
 def make_put_charger_in_drawer_env(**kwargs):
@@ -138,7 +137,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             assist.reset()
         self._prev_right_gripper_command = torch.full(
             (self.num_envs,),
-            self.robot.spec.finger_open("right"),
+            self.robot.right_arm.gripper.open,
             dtype=torch.float32,
             device=self.device,
         )
@@ -226,9 +225,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         for assist in getattr(self, "grasp_assists", {}).values():
             assist.reset(env_ids)
         if hasattr(self, "_prev_right_gripper_command"):
-            self._prev_right_gripper_command[env_ids] = self.robot.spec.finger_open(
-                "right"
-            )
+            self._prev_right_gripper_command[env_ids] = self.robot.right_arm.gripper.open
             self._right_handle_fixed_joint_release_blocked[env_ids] = False
         # Clear charger-Z history; the stability gate will re-arm once the buffer refills.
         self._charger_z_history[env_ids] = 0.0
@@ -498,9 +495,12 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             action_tensor = torch.as_tensor(
                 actions, dtype=torch.float32, device=self.device
             )
-        right_command = action_tensor[:, YamActionLayout.RIGHT_GRIPPER]
-        opening = right_command < (self._prev_right_gripper_command - 1.0e-6)
-        closing = right_command > (self._prev_right_gripper_command + 1.0e-6)
+        right = self.robot.right_arm
+        right_command = action_tensor[:, self.robot.layout.gripper_index(right.name)]
+        # Signed toward closed, so the edges hold for either gripper direction.
+        closing_motion = (right_command - self._prev_right_gripper_command) * right.gripper.closing_sign
+        opening = closing_motion < -1.0e-6
+        closing = closing_motion > 1.0e-6
         self._right_handle_fixed_joint_release_blocked[closing] = False
 
         release_now = opening & handle_assist.engaged
