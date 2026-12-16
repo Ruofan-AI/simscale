@@ -15,7 +15,7 @@ _STATE_KEYS = (
 )
 _ACTION_KEYS = ("left_arm", "left_gripper", "right_arm", "right_gripper")
 _ACTION_WIDTHS = (6, 1, 6, 1)
-_ACTION_DIM = sum(_ACTION_WIDTHS)  # Same public layout as YamActionLayout.DIM.
+_ACTION_DIM = sum(_ACTION_WIDTHS)
 
 
 @dataclass(frozen=True)
