@@ -10,7 +10,7 @@ arm opens and closes the drawer. Signal sequence:
   right_gripper_released -> right_post_release_replay_done
 
 Each signal is latched and gated by the previous stage. ``right_motion_started``
-uses a rolling right-link_6 displacement check armed after charger lift. Left-arm
+uses a rolling right-eef displacement check armed after charger lift. Left-arm
 motion does not participate in this signal.
 """
 
@@ -24,7 +24,6 @@ import isaaclab.utils.math as PoseUtils
 
 import simscale.utils.mimic_patches as mimic_utils
 from simscale.envs.mimic.yam_mimic_env import YamMimicEnv
-from simscale.robot.yam import YamActionLayout
 
 from simscale.envs.tasks.put_charger_in_drawer_manager import PutChargerInDrawerManager
 
@@ -137,7 +136,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         self._subtask_latch_right_gripper_released = None
         self._subtask_latch_right_post_release_replay_done = None
 
-        # The rolling right link_6 history is seeded on the first post-reset signal
+        # The rolling right eef history is seeded on the first post-reset signal
         # call because body_pos_w is stale during reset. It is reseeded when the
         # charger-lift gate opens so pre-pickup motion cannot trigger the detector.
         self._right_eef_xyz_history = None
@@ -228,7 +227,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
             "right_post_release_replay_done"
         )
         print(
-            "[INFO] - right_motion_started: right link_6 displacement >= "
+            "[INFO] - right_motion_started: right eef displacement >= "
             f"{self._right_motion_delta_m:.3f} m over "
             f"{self._right_motion_window_frames} frames, armed after charger_lifted"
         )
@@ -241,7 +240,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
             f"command + {self._left_post_release_replay_steps} source steps"
         )
         print(
-            "[INFO] - left_placement_motion_started: left link_6 displacement >= "
+            "[INFO] - left_placement_motion_started: left eef displacement >= "
             f"{self._left_placement_motion_delta_m:.3f} m from its drawer-open pose"
         )
         print(
@@ -292,7 +291,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
             self._subtask_latch_right_gripper_released[env_ids] = False
             self._subtask_latch_right_post_release_replay_done[env_ids] = False
 
-        # Defer link_6 buffer seeding to the first post-reset signal call.
+        # Defer eef buffer seeding to the first post-reset signal call.
         if env_ids is None:
             self._right_motion_buffer_needs_seed.fill_(True)
             self._right_motion_gate_was_open.fill_(False)
@@ -316,6 +315,12 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         """Reset environments and clear latch states."""
         super()._reset_idx(env_ids)
         self.reset_subtask_latch_states(env_ids)
+
+    def _gripper_opening_command_delta(self, arm) -> torch.Tensor:
+        """How far the arm's gripper command moved toward open this step, shape (num_envs,)."""
+        column = self.robot.layout.gripper_index(arm.name)
+        delta = self.action_manager.prev_action[:, column] - self.action_manager.action[:, column]
+        return delta * arm.gripper.closing_sign
 
     def get_object_poses(self, env_ids: Sequence[int] | None = None) -> dict[str, torch.Tensor]:
         """Return 4x4 pose matrices for charger, cabinet, and ``fixed_ref``.
@@ -368,7 +373,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         """Return latched subtask termination signals.
 
         Signals latch on the first valid step and are gated in task order. The
-        right-motion detector is armed after charger lift and compares right link_6
+        right-motion detector is armed after charger lift and compares right eef
         displacement across a rolling window; it does not require the left arm to
         be stationary. A separate post-drawer-open detector finds the first active
         left-arm placement frame so source wait frames can be skipped.
@@ -378,10 +383,10 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
             charger_lifted: left_grasping AND charger Z exceeds the configured lift threshold.
             post_lift_source_boundary: one source step after charger_lifted; separates
                 the generated canonical-rest transition from observation replay.
-            right_motion_started: right link_6 displacement exceeds the configured
+            right_motion_started: right eef displacement exceeds the configured
                 threshold over the rolling window after charger_lifted.
             drawer_opened: max drawer joint > drawer_open_threshold_m.
-            left_placement_motion_started: left link_6 has moved by the configured
+            left_placement_motion_started: left eef has moved by the configured
                 distance from its pose when drawer_opened first latched.
             charger_in_drawer_xy: left grasping AND drawer open AND charger XY in cavity footprint.
             left_gripper_released: first commanded left-gripper opening step after
@@ -431,15 +436,11 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
 
         left_grasping_charger, _ = self.robot.is_grasping()
 
-        left_arm = self.scene["left_arm"]
-        left_body_idx = left_arm.body_names.index("link_6")
-        left_eef_xyz_now = left_arm.data.body_pos_w.torch[:, left_body_idx, :]
+        left_eef_xyz_now = self.robot.left_arm.eef_pose_w()[:, :3]
 
-        # Update the rolling right link_6 history. Re-seeding on the first post-lift
+        # Update the rolling right eef history. Re-seeding on the first post-lift
         # frame prevents initial/reset motion from leaking into detection.
-        right_arm = self.scene["right_arm"]
-        right_body_idx = right_arm.body_names.index("link_6")
-        right_eef_xyz_now = right_arm.data.body_pos_w.torch[:, right_body_idx, :]
+        right_eef_xyz_now = self.robot.right_arm.eef_pose_w()[:, :3]
 
         if self._right_motion_buffer_needs_seed.any():
             seed_mask = self._right_motion_buffer_needs_seed
@@ -472,22 +473,17 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         right_motion_gate = prev_charger_lifted & ~prev_right_motion_started
         right_motion_started_raw = right_motion_gate & right_motion_candidate
 
-        # Absolute gripper commands become more negative while opening. Detect the
-        # first commanded opening increment after the drawer-open stage instead of
-        # waiting for grasp contact to disappear; contact loss can lag or jitter with
-        # object physics and would move the source boundary between replays.
-        left_gripper_index = YamActionLayout.LEFT_GRIPPER
-        left_gripper_command = self.action_manager.action[:, left_gripper_index]
-        prev_left_gripper_command = self.action_manager.prev_action[:, left_gripper_index]
+        # Detect the first commanded opening increment after the drawer-open stage
+        # instead of waiting for grasp contact to disappear; contact loss can lag or
+        # jitter with object physics and would move the source boundary between replays.
         left_gripper_opening_command = (
-            prev_left_gripper_command - left_gripper_command
-        ) >= self._left_gripper_release_delta_rad
-        right_gripper_index = YamActionLayout.RIGHT_GRIPPER
-        right_gripper_command = self.action_manager.action[:, right_gripper_index]
-        prev_right_gripper_command = self.action_manager.prev_action[:, right_gripper_index]
+            self._gripper_opening_command_delta(self.robot.left_arm)
+            >= self._left_gripper_release_delta_rad
+        )
         right_gripper_opening_command = (
-            prev_right_gripper_command - right_gripper_command
-        ) >= self._right_gripper_release_delta_rad
+            self._gripper_opening_command_delta(self.robot.right_arm)
+            >= self._right_gripper_release_delta_rad
+        )
 
         charger = self.scene["charger"]
         charger_z = charger.data.root_pos_w.torch[:, 2]
