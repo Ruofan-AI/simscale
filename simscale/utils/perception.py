@@ -35,36 +35,17 @@ def extract_background_mask(env, sensor_cfg):
     return mask
 
 
-def get_arm_joint_pos(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Return the 6-DOF arm joint positions, excluding the gripper joints.
+def joint_positions(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Return the positions of the joints ``asset_cfg`` names, in its resolved order.
 
-    Args:
-        env (ManagerBasedRLEnv): Task environment exposing the arm articulation in its scene.
-        asset_cfg (SceneEntityCfg): Configuration identifying the arm articulation.
-
-    Returns:
-        torch.Tensor: float, shape (num_envs, 6); the first six joint positions.
-    """
-    asset = env.scene[asset_cfg.name]
-    return asset.data.joint_pos.torch[:, :6]
-
-
-def get_gripper_continuous_state(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Return the continuous gripper state as the leading finger joint position.
-
-    Both fingers are mirrored to the same value, so the joint at index 6 is read as a proxy for
-    the gripper opening. Its range is approximately -0.0475 (open) to 0.0 (closed).
-
-    Args:
-        env (ManagerBasedRLEnv): Task environment exposing the arm articulation in its scene.
-        asset_cfg (SceneEntityCfg): Configuration identifying the arm articulation.
+    Proprioception terms name a manipulator's arm joints (with ``preserve_order``) or its
+    gripper command joint, so the result never depends on the articulation's joint order.
 
     Returns:
-        torch.Tensor: float, shape (num_envs, 1); the finger joint position.
+        torch.Tensor: float, shape (num_envs, len(asset_cfg.joint_ids)).
     """
     asset = env.scene[asset_cfg.name]
-    finger_pos = asset.data.joint_pos.torch[:, 6]
-    return finger_pos.unsqueeze(-1)
+    return asset.data.joint_pos.torch[:, asset_cfg.joint_ids]
 
 
 # ===========================================================================
