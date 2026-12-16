@@ -71,6 +71,17 @@ class ReplayProgram:
             finite = np.isfinite(values)
             if not finite.all():
                 raise ValueError(f"{name} contains a nonfinite value: {values[~finite][0]}")
+        rotation_atol = 1e-6
+        for name, poses in (("pot_pose", self.pot_pose), ("cooktop_pose", self.cooktop_pose)):
+            for index, pose in enumerate(poses):
+                if np.abs(pose[:3, 3]).max() > np.finfo(np.float32).max:
+                    raise ValueError(f"{name}[{index}] translation exceeds float32 range in meters: {pose[:3, 3]}")
+                rotation = pose[:3, :3].astype(np.float64, copy=False)
+                if (not np.array_equal(pose[3], [0, 0, 0, 1])
+                        or np.abs(rotation).max() > 1 + rotation_atol
+                        or not np.allclose(rotation.T @ rotation, np.eye(3), atol=rotation_atol, rtol=0)
+                        or not np.isclose(np.linalg.det(rotation), 1, atol=rotation_atol, rtol=0)):
+                    raise ValueError(f"{name}[{index}] is not a rigid transform: {pose}")
         if self.lengths.dtype.kind not in ("i", "u"):
             raise ValueError(f"lengths must have an integer dtype, found {self.lengths.dtype}")
         bad = [int(length) for length in self.lengths if not 1 <= length <= steps]
@@ -87,11 +98,15 @@ def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
         return ReplayProgram(expected_width=expected_width, **{key: data[key] for key in keys})
 
 
+def assert_integer_attribute(group: h5py.Group, name: str, expected: int) -> None:
+    value = group.attrs.get(name)
+    if not isinstance(value, np.integer) or int(value) != expected:
+        raise CheckFailed(f"{group.file.filename}:{group.name}: expected {name} {expected}, found {value!r}")
+
+
 def assert_recording_metadata(path: Path, expected: dict[str, str], task: str) -> None:
     with h5py.File(path, "r") as file:
-        version = file.attrs.get("format_version")
-        if not isinstance(version, np.integer) or version != 1:
-            raise CheckFailed(f"{path}: expected format_version 1, found {version!r}")
+        assert_integer_attribute(file, "format_version", 1)
         raw = file["data"].attrs.get("env_args")
         try:
             args = json.loads(raw)
@@ -111,8 +126,10 @@ def assert_recording(path: Path, program: ReplayProgram, widths: dict[str, int])
         found = set(file.get("data", ()))
         if found != expected:
             raise CheckFailed(f"{path}: expected {sorted(expected)}, found {sorted(found)}")
+        assert_integer_attribute(file["data"], "total", sum(map(int, program.lengths)))
         for index, steps in enumerate(program.lengths):
             demo = file[f"data/demo_{index}"]
+            assert_integer_attribute(demo, "num_samples", int(steps))
             for key, width in required.items():
                 rows = 1 if key.startswith("initial_state/") else steps
                 item = demo.get(key)

@@ -122,8 +122,9 @@ class LayerUnitsTest(unittest.TestCase):
 
 class ReplayProgramTest(unittest.TestCase):
     def read(self, expected_width: int = 14, **changes: np.ndarray | None):
+        poses = np.repeat(np.eye(4)[None], 3, axis=0)
         arrays = {"actions": np.zeros((3, 5, 14)), "lengths": np.array([5, 4, 1]),
-                  "pot_pose": np.zeros((3, 4, 4)), "cooktop_pose": np.zeros((3, 4, 4))} | changes
+                  "pot_pose": poses, "cooktop_pose": poses} | changes
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "program.npz")
             self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
@@ -134,9 +135,18 @@ class ReplayProgramTest(unittest.TestCase):
         np.testing.assert_array_equal(self.read().lengths, [5, 4, 1])
         self.assertEqual(self.read(7, actions=np.zeros((3, 5, 7))).actions.shape, (3, 5, 7))
 
+    def test_poses_require_rigid_transforms(self):
+        for name in ("pot_pose", "cooktop_pose"):
+            for row, column, value in ((0, 0, 0), (1, 1, -1), (0, 1, 0.1), (3, 0, 1), (3, 3, 0),
+                                       (2, 3, np.finfo(np.float64).max)):
+                poses = np.repeat(np.eye(4)[None], 3, axis=0)
+                poses[2, row, column] = value
+                with self.subTest(name=name, row=row, column=column), self.assertRaisesRegex(ValueError, name):
+                    self.read(**{name: poses})
+
     def test_replay_requires_three_sequences(self):
         for count in (0, 2, 4):
-            poses = np.zeros((count, 4, 4))
+            poses = np.repeat(np.eye(4)[None], count, axis=0)
             with self.subTest(count=count), self.assertRaises(ValueError):
                 self.read(actions=np.zeros((count, 5, 14)), lengths=np.ones(count, dtype=int),
                           pot_pose=poses, cooktop_pose=poses)
@@ -163,6 +173,28 @@ class ReplayProgramTest(unittest.TestCase):
                 with self.subTest(case=(version, args, paths)), self.assertRaises(error) if error else nullcontext():
                     check_common.assert_recording_metadata(path, expected, "task")
 
+    def test_recording_requires_integer_sample_counts(self):
+        program = self.read()
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "replay.hdf5")
+            for key, expected in (("total", 10), ("num_samples", 4)):
+                for value in (None, 0, expected + 1, float(expected), [expected]):
+                    self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                    with h5py.File(path, "w") as file:
+                        data = file.create_group("data")
+                        data.attrs["total"] = 10
+                        for i, steps in enumerate((5, 4, 1)):
+                            demo = data.create_group(f"demo_{i}")
+                            demo.attrs["num_samples"] = steps
+                            for field in ("actions", "processed_actions"):
+                                demo[field] = np.zeros((steps, 14))
+                        group = data if key == "total" else data["demo_1"]
+                        del group.attrs[key]
+                        if value is not None:
+                            group.attrs[key] = value
+                    with self.subTest(key=key, value=value), self.assertRaisesRegex(check_common.CheckFailed, key):
+                        check_common.assert_recording(path, program, {})
+
     def test_recording_requires_all_steps_of_each_sequence(self):
         path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
         program = check_common.read_replay_program(path, 14)
@@ -186,6 +218,10 @@ class ReplayProgramTest(unittest.TestCase):
                             file[name] = np.delete(values, -1, axis=axis)
                     if key == "data/demo_3":
                         file.copy("data/demo_0", key)
+                    file["data"].attrs["total"] = 1219
+                    for i, steps in enumerate((437, 411, 371)):
+                        if f"data/demo_{i}" in file:
+                            file[f"data/demo_{i}"].attrs["num_samples"] = steps
                 with self.subTest(key=key, axis=axis), self.assertRaises(check_common.CheckFailed):
                     check_common.assert_recording(path, program, required)
 

@@ -23,8 +23,21 @@ ASSETS = (("pot", str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000
           ("cooktop", str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")))
 
 
+def assert_replay_recording(path: Path, program: check_common.ReplayProgram) -> None:
+    assets = dict(ASSETS)
+    root = {"root_pose": 7, "root_velocity": 6}
+    joints = root | {"joint_position": 8, "joint_velocity": 8}
+    states = {f"articulation/{arm}/{key}": size for arm in ARMS for key, size in joints.items()}
+    states.update({f"rigid_object/{name}/{key}": size for name in assets for key, size in root.items()})
+    widths = {f"{group}/{key}": size for group in ("initial_state", "states") for key, size in states.items()}
+    for side in ("left", "right"):
+        widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
+    check_common.assert_recording_metadata(path, assets, TASK)
+    check_common.assert_recording(path, program, widths)
+
+
 @contextmanager
-def checked_output() -> Iterator[Path]:
+def checked_output() -> Iterator[tuple[Path, check_common.ReplayProgram]]:
     parser = argparse.ArgumentParser(allow_abbrev=False, description="Check three YAM pot replays against the baseline.")
     check_common.add_check_args(parser)
     add_simulation_args(parser)
@@ -34,6 +47,7 @@ def checked_output() -> Iterator[Path]:
         parser.error(f"YAM replay requires --device cpu, found {args.device}")
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
+    program = check_common.read_replay_program(PROGRAM, expected_width=14)
     with nullcontext() if args.output_dir else check_common.golden_files(args.write_golden):
         if args.write_golden:
             check_common.assert_golden_code()
@@ -43,7 +57,7 @@ def checked_output() -> Iterator[Path]:
                 parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
             args.output_dir.mkdir(parents=True)
         else:
-            check_common.assert_recording_metadata(check_common.GOLDEN_DIR / HDF5_NAME, dict(ASSETS), TASK)
+            assert_replay_recording(check_common.GOLDEN_DIR / HDF5_NAME, program)
         exit_code = 1
         app = launch_app(args)
         try:
@@ -51,7 +65,7 @@ def checked_output() -> Iterator[Path]:
             print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
             with tempfile.TemporaryDirectory() as temporary:
                 output = args.output_dir or Path(temporary)
-                yield output
+                yield output, program
                 if args.write_golden:
                     check_common.write_golden(OUTPUT_NAMES, output)
                     print(f"[CHECK] wrote {len(OUTPUT_NAMES)} golden files")
@@ -65,17 +79,17 @@ def checked_output() -> Iterator[Path]:
 
 
 def place_object(env, name: str, pose_m: np.ndarray) -> None:
-    matrix = torch.as_tensor(pose_m, device=env.device)[None]
+    matrix = torch.as_tensor(pose_m.astype(np.float32, copy=False), device=env.device)[None]
     root_pose = torch.cat((matrix[:, :3, 3], pose_math.quat_from_matrix(matrix[:, :3, :3])), dim=-1)
     env.scene[name].write_root_pose_to_sim_index(root_pose=root_pose)
     env.scene[name].write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), device=env.device))
 
 
-def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_geom) -> None:
-    program = check_common.read_replay_program(PROGRAM, expected_width=14)
+def replay(output_dir: Path, program: check_common.ReplayProgram, create_task_environment, recorder_type,
+           usd, usd_geom) -> None:
     assets = dict(ASSETS)
     env = create_task_environment(task_name=TASK, assets_instance_paths=assets, init_joint_pos_randomization=0.0,
-                                  mode="teleoperation", device="cpu", enable_gripper_grasp_clamp=True,
+                                  mode="teleoperation", device="cpu", seed=0, enable_gripper_grasp_clamp=True,
                                   enable_grasp_ray_viz=False, disable_default_recorder=True)
     with closing(env):
         env.cfg.env_name = TASK
@@ -103,24 +117,16 @@ def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_ge
                 if len(np.unique(targets.reshape(len(targets), -1), axis=0)) < 2:
                     raise check_common.CheckFailed(f"Sequence {sequence}: the joint targets do not change")
                 outputs[f"joint_targets_{sequence}"] = targets
-        root = {"root_pose": 7, "root_velocity": 6}
-        joints = root | {"joint_position": 8, "joint_velocity": 8}
-        states = {f"articulation/{arm}/{key}": size for arm in ARMS for key, size in joints.items()}
-        states.update({f"rigid_object/{name}/{key}": size for name in assets for key, size in root.items()})
-        widths = {f"{group}/{key}": size for group in ("initial_state", "states") for key, size in states.items()}
-        for side in ("left", "right"):
-            widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
-        check_common.assert_recording(output_dir / HDF5_NAME, program, widths)
-        check_common.assert_recording_metadata(output_dir / HDF5_NAME, assets, TASK)
+        assert_replay_recording(output_dir / HDF5_NAME, program)
         np.savez(output_dir / TARGETS_NAME, **outputs)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
 
 
 if __name__ == "__main__":
-    with checked_output() as output_dir:
+    with checked_output() as (output_dir, program):
         from pxr import Usd, UsdGeom
 
         from simscale.teleoperation.teleop_server import TeleopManagerWrapper
         from simscale.utils.task_creation import create_task_environment
 
-        replay(output_dir, create_task_environment, TeleopManagerWrapper, Usd, UsdGeom)
+        replay(output_dir, program, create_task_environment, TeleopManagerWrapper, Usd, UsdGeom)
