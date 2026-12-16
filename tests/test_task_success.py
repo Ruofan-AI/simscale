@@ -113,5 +113,33 @@ class PotRestsOverTheCooktopFace(unittest.TestCase):
         self.assertFalse(on_cooktop((0.0, 0.15), 0.0, narrow))
 
 
+class TeleopSaveRecordsTheVerdict(unittest.TestCase):
+    """A saved teleop episode carries the task's success at save time as its HDF5 label."""
+
+    def save(self, success):
+        from simscale.teleoperation.teleop_server import TeleopManagerWrapper
+
+        labels, exported = {}, []
+
+        def export():
+            exported.append(dict(labels))
+            return True
+
+        recorder = types.SimpleNamespace(
+            set_success_to_episodes=lambda env_ids, values: labels.update(zip(env_ids, values)))
+        task_env = types.SimpleNamespace(num_envs=1, recorder_manager=recorder, save_trajectory=export,
+                                         get_task_success=lambda: torch.tensor([success]))
+        wrapper = types.SimpleNamespace(task_env=task_env, current_demo_count=0, total_demos_collected=0,
+                                        demos_per_asset=1)
+        self.assertTrue(TeleopManagerWrapper.save_trajectory(wrapper))
+        return exported[0]  # the labels the exported episode carried
+
+    def test_kept_failure_is_labelled_failed(self):
+        self.assertEqual(self.save(False), {0: False})
+
+    def test_success_is_labelled_successful(self):
+        self.assertEqual(self.save(True), {0: True})
+
+
 if __name__ == "__main__":
     unittest.main()
