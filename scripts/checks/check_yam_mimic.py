@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import importlib.metadata
 import importlib.util
 import os
@@ -15,6 +16,7 @@ import check_common
 import h5py
 import numpy as np
 from check_yam_demos import CHECKS, Demo
+from simscale.datasets.metadata import read_asset_paths
 
 OUTPUT_NAMES = ("yam_mimic.npz",)
 
@@ -25,30 +27,62 @@ class Operation(Enum):
     IK = "ik"
 
 
-def annotation_signals(path: Path) -> dict[str, np.ndarray]:
+def annotated_source(demo: Demo) -> Path:
+    return demo.source / "annotated" / f"annotated_{demo.value}.hdf5"
+
+
+def check_assets(path: Path, source: Path) -> None:
+    expected = read_asset_paths(source)
+    found = read_asset_paths(path)
+    if found != expected:
+        raise check_common.CheckFailed(f"{path}: expected assets {expected}, found {found}")
+
+
+def annotation_inputs(episode: h5py.Group) -> dict[str, h5py.Dataset]:
+    inputs = (episode["actions"], episode["processed_actions"], *check_common.datasets(episode["obs"]))
+    return {item.name: item for item in inputs}
+
+
+def annotation_signals(path: Path, source: Path) -> dict[str, np.ndarray]:
+    check_assets(path, source)
     arrays = {}
-    with h5py.File(path, "r") as file:
+    with h5py.File(path, "r") as file, h5py.File(source, "r") as reference:
+        check_common.assert_integer_attribute(file, "format_version", 1)
         if set(file["data"]) != {"demo_0", "demo_1", "demo_2"}:
             raise check_common.CheckFailed(f"{path}: expected all three annotated episodes, found {list(file['data'])}")
         for episode in file["data"].values():
-            signals = episode["obs/datagen_info/subtask_term_signals"]
-            steps = len(episode["actions"])
-            if not steps or not len(signals):
-                raise check_common.CheckFailed(f"{path}:{episode.name}: empty episode or signals")
-            for signal in signals.values():
-                if len(signal) != steps:
-                    raise check_common.CheckFailed(f"{signal.name}: expected {steps} steps, found {len(signal)}")
-                arrays[signal.name.lstrip("/")] = signal[()]
+            actions = episode["actions"]
+            if actions.ndim != 2 or not actions.shape[0] or actions.shape[1] != 14:
+                raise check_common.CheckFailed(f"{path}:{actions.name}: invalid actions {actions.shape}")
+            steps = len(actions)
+            check_common.assert_integer_attribute(episode, "num_samples", steps)
+            expected = annotation_inputs(reference[episode.name])
+            found = annotation_inputs(episode)
+            if found.keys() != expected.keys():
+                raise check_common.CheckFailed(f"{path}: mismatched annotation inputs {sorted(found.keys() ^ expected.keys())}")
+            for key, item in found.items():
+                sample = expected[key]
+                shape = (steps, *sample.shape[1:])
+                if item.shape != shape or item.dtype != sample.dtype:
+                    raise check_common.CheckFailed(f"{path}:{key}: expected {sample.dtype} {shape}, found {item}")
+                values = item[()]
+                if not (finite := np.isfinite(values)).all():
+                    raise check_common.CheckFailed(f"{path}:{key}: nonfinite value {values[~finite][0]}")
+                if item.parent.name.endswith("/datagen_info/subtask_term_signals"):
+                    arrays[key.lstrip("/")] = values
     return arrays
 
 
-def generated_episode(path: Path) -> dict[str, np.ndarray]:
+def generated_episode(path: Path, source: Path) -> dict[str, np.ndarray]:
+    check_assets(path, source)
     with h5py.File(path, "r") as file:
+        check_common.assert_integer_attribute(file, "format_version", 1)
         if set(file["data"]) != {"demo_0"}:
             raise check_common.CheckFailed(f"{path}: expected only demo_0, found {list(file['data'])}")
         episode = file["data/demo_0"]
         steps = len(episode["actions"])
-        if not steps or not episode.attrs["success"]:
+        success = episode.attrs.get("success")
+        if not steps or not isinstance(success, np.bool_) or not success:
             raise check_common.CheckFailed(f"{path}: expected a successful episode, found {dict(episode.attrs)}")
         check_common.assert_integer_attribute(episode, "num_samples", steps)
         for key, rows in (("initial_state", 1), ("states", steps)):
@@ -76,9 +110,9 @@ def run_mimic(args: argparse.Namespace, flags: list[str]) -> int:
                     print(f"[CHECK] {demo.name} {operation.value} exited {code}")
                     return code
                 if operation is Operation.ANNOTATE:
-                    values = annotation_signals(folder / "annotated.hdf5")
+                    values = annotation_signals(folder / "annotated.hdf5", annotated_source(demo))
                 elif operation is Operation.GENERATE:
-                    values = generated_episode(folder / "mimic_state_generate.hdf5")
+                    values = generated_episode(folder / "mimic_state_generate.hdf5", annotated_source(demo))
                 else:
                     values = check_common.read_arrays(folder / "actions.npz")
                 arrays.update({f"{demo.name}/{operation.value}/{key}": value for key, value in values.items()})
@@ -147,7 +181,7 @@ if __name__ == "__main__":
         options = ["--auto", "--output_file", str(args.output_dir / "annotated.hdf5")]
     else:
         script = check_common.REPO_ROOT / "scripts/mimic/generate_dataset.py"
-        source = demo.source / "annotated" / f"annotated_{demo.value}.hdf5"
+        source = annotated_source(demo)
         options = ["--output_root", str(args.output_dir)]
         if args.operation is Operation.GENERATE:
             options += ["--generation_num_trials", "1", "--num_envs", "1", "--enable_gripper_clamp"]
@@ -182,11 +216,31 @@ if __name__ == "__main__":
                 with closing(checked_environment(task_name=module.args.task, assets_instance_paths=assets,
                                                  mode="mimicgen", device=module.args.device, num_envs=2)) as env:
                     check_ik(env, args.output_dir)
-            else:
+            elif args.operation is Operation.ANNOTATE:
                 with patch.object(module, "create_task_environment", checked_environment):
                     count = module.main()
-                    if args.operation is Operation.ANNOTATE and count != 3:
+                    if count != 3:
                         raise check_common.CheckFailed(f"{demo.name}: {script.name} returned {count}, expected 3")
+            else:
+                from isaaclab_mimic.datagen import generation
+
+                generate = generation.DataGenerator.generate
+
+                async def checked_generate(generator, **kwargs):
+                    # Isaac Lab checks the failure limit only after env.step. Rejected attempts can skip every step.
+                    config = generator.env_cfg.datagen_config
+                    if generation.num_success >= config.generation_num_trials:
+                        raise asyncio.CancelledError
+                    limit = config.max_num_failures
+                    if generation.num_failures >= limit:
+                        raise check_common.CheckFailed(f"{demo.name}: reached {limit} generation failures")
+                    return await generate(generator, **kwargs)
+
+                with (
+                    patch.object(module, "create_task_environment", checked_environment),
+                    patch.object(generation.DataGenerator, "generate", checked_generate),
+                ):
+                    module.main()
         exit_code = 0
     finally:
         if hasattr(module, "simulation_app"):
