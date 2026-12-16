@@ -1,0 +1,49 @@
+#usda 1.0
+(
+    defaultPrim = "workstation_only"
+    metersPerUnit = 1
+    subLayers = [
+        @workstation_table_collision.usda@
+    ]
+    upAxis = "Z"
+)
+
+# OpenArm variant of the YAM workstation. The OpenArm body stands where YAM's
+# leader table is (root at x 0.173, body x 0.018..0.268, z 0.35..1.123), so the
+# prims that occupy that volume are deactivated:
+# - collisions/base_boundary, the cube under the leader table (x +-0.089,
+#   z 0.234..0.516), which the body would penetrate;
+# - visuals/base_boundary and visuals/leader_table (z 0.733..0.743), which the
+#   body and the hanging arms pass through.
+# gate_visual is one merged mesh and keeps two flat plates at z 0.72,
+# x 0.207..0.297, |y| 0.150..0.192 that the arms pass through visually.
+# scripts/openarm/workstation_clearance.py checks the collision overlaps.
+over "workstation_only"
+{
+    over "workstation"
+    {
+        over "collisions"
+        {
+            over "base_boundary" (
+                active = false
+            )
+            {
+            }
+        }
+
+        over "visuals"
+        {
+            over "base_boundary" (
+                active = false
+            )
+            {
+            }
+
+            over "leader_table" (
+                active = false
+            )
+            {
+            }
+        }
+    }
+}

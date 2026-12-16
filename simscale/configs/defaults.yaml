@@ -37,6 +37,15 @@ workstation:
     bottom_left: [0.2995, 0.55, 0.7517]
     top_right: [1.0015, -0.55, 0.7517]
 
+# ---- Per-robot settings ---------------------------------------------
+# robots.<name> merges over this file when robot.name is <name> (tasks may add their own).
+# OpenArm stands where YAM's leader table is, so it uses a workstation variant without
+# the colliders and visuals that its body occupies.
+robots:
+  openarm:
+    workstation:
+      asset: workstation_openarm.usda
+
 # ---- Recording ------------------------------------------------------
 # LeRobot dataset frame trimming.
 recording:
