@@ -11,6 +11,7 @@ import re
 
 ROBOTS = {
     "yam": "simscale.robot.yam.yam",
+    "openarm": "simscale.robot.openarm.openarm",
 }
 
 
