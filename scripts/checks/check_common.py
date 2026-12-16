@@ -20,6 +20,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
 GOLDEN_CODE_COMMIT = "2daf695eba9ef1acfecf78ce163b55fe9bef2729"
+GOLDEN_GIT = ("git", "--no-replace-objects")
 
 
 class CheckFailed(Exception):
@@ -233,10 +234,10 @@ def assert_golden_code() -> None:
     with tempfile.TemporaryDirectory() as folder:
         env = os.environ | {"GIT_INDEX_FILE": str(Path(folder, "index"))}
         git = partial(subprocess.check_output, cwd=REPO_ROOT, text=True)
-        git(["git", "read-tree", GOLDEN_CODE_COMMIT], env=env)
-        diff = ["git", "diff", "--name-only", GOLDEN_CODE_COMMIT, "--", *paths]
+        git([*GOLDEN_GIT, "read-tree", GOLDEN_CODE_COMMIT], env=env)
+        diff = [*GOLDEN_GIT, "diff", "--name-only", GOLDEN_CODE_COMMIT, "--", *paths]
         changed = git(diff, env=env) or git(diff)
-        untracked = git(["git", "ls-files", "--others", "--exclude-standard", "--", *paths], env=env)
+        untracked = git([*GOLDEN_GIT, "ls-files", "--others", "--exclude-standard", "--", *paths], env=env)
     if changed or untracked:
         raise CheckFailed(f"Code differs from {GOLDEN_CODE_COMMIT}:\n{changed}{untracked}")
 
@@ -308,14 +309,13 @@ def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) 
         assert_golden_code()
         root = Path(temporary)
         archive = root / "source.tar"
-        subprocess.run(["git", "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
+        subprocess.run([*GOLDEN_GIT, "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
                         "--", "simscale", "scripts", "objects", "packages"], cwd=REPO_ROOT, check=True)
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
-        checks = Path("scripts/checks")
-        (root / checks).mkdir(exist_ok=True)
-        script = checks / Path(argv[0]).name
-        for path in (script, checks / "check_common.py"):
+        script = Path("scripts/checks", Path(argv[0]).name)
+        (root / script.parent).mkdir(exist_ok=True)
+        for path in (script, script.with_name("check_common.py")):
             shutil.copyfile(REPO_ROOT / path, root / path)
         paths = (".", "packages/simscale_teleop", "packages/joylo", os.getenv("PYTHONPATH"))
         output = root / "output"

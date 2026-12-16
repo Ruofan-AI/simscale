@@ -25,16 +25,20 @@ def write_fixture(root, path, text):
 
 class ComparisonTest(unittest.TestCase):
     def set_up_golden_repo(self, repo):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, clear=True))
 
         def git(*args):
             self.assertTrue((repo / ".git").resolve().is_relative_to(repo.resolve()))
             return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
         git("init", "-q", "--template=")
+        for name, text in (("simscale/config", "4"), ("packages/config", "3"), ("objects/asset", ""),
+                           ("simscale/__init__.py", ""), ("packages/__init__.py", ""), ("scripts/tool.py", "")):
+            write_fixture(repo.resolve(), repo / name, text)
         git("add", ".")
         self.enterContext(patch.object(check_common, "GOLDEN_CODE_COMMIT", git("write-tree")))
+        git("replace", ":simscale/config", ":packages/config")
+        git("replace", git("write-tree", "--prefix=simscale/"), git("write-tree", "--prefix=packages/"))
         self.enterContext(patch.object(check_common, "REPO_ROOT", repo))
         return self.enterContext(patch.object(check_common, "GOLDEN_DIR", repo / "scripts/checks/data/golden"))
 
@@ -150,16 +154,12 @@ class ComparisonTest(unittest.TestCase):
             with self.assertRaises(check_common.CheckFailed), check_common.golden_files(write=False):
                 self.fail("Read a partially restored recording")
 
-    def test_golden_replay_isolated_from_source_edits(self):
-        with tempfile.TemporaryDirectory(prefix="replay:") as root:
+    def test_golden_replay_isolated_from_git_replacements_and_source_edits(self):
+        with tempfile.TemporaryDirectory(prefix="replay:") as root, patch.object(tempfile, "tempdir", root):
             repo = Path(root).resolve()
             checks = repo / "scripts/checks"
             write = partial(write_fixture, repo)
-            for name in ("simscale/__init__.py", "objects/asset", "packages/library", "scripts/tool.py"):
-                write(repo / name, "")
-            write(repo / "simscale/config", "4")
             golden = self.set_up_golden_repo(repo)
-            self.enterContext(patch.object(tempfile, "tempdir", root))
             common = Path("scripts/checks/check_common.py").read_text()
             write(checks / "check_common.py", common + f"\nGOLDEN_CODE_COMMIT = {check_common.GOLDEN_CODE_COMMIT!r}\n")
             write(checks / "check_yam_replay.py", Path("scripts/checks/check_yam_replay.py").read_text())
