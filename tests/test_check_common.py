@@ -1,9 +1,13 @@
+import fcntl
+import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -11,7 +15,7 @@ import numpy as np
 from scripts.checks import check_common
 
 
-class CompareArraysTest(unittest.TestCase):
+class ComparisonTest(unittest.TestCase):
     def test_equal_inputs_give_no_difference(self):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
@@ -27,7 +31,7 @@ class CompareArraysTest(unittest.TestCase):
                 changed = {} if other is None else {"joint_targets": other}
                 found = check_common.compare_arrays("file", {"a": values, "joint_targets": values}, {"a": values, **changed})
                 self.assertEqual(len(found), 1, found)
-                self.assertIn("joint_targets", found[0])
+                self.assertIn("joint_targets", found[0].message)
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
@@ -37,8 +41,68 @@ class CompareArraysTest(unittest.TestCase):
                 path.parent.mkdir()
                 self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
                 with h5py.File(path, "w") as file:
-                    file["data/demo_0/actions"] = np.array([value])
-            self.assertEqual(check_common.compare_dirs(["out.hdf5"], Path(root, "first"), Path(root, "second")), 1)
+                    file["data/demo_0/actions"] = np.array([[value, 0.0], [value, value]])
+                    file["data/demo_1/actions"] = np.array([value])
+                    file["data/demo_2/actions"] = np.zeros(int(value))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(check_common.compare_dirs(["out.hdf5"], Path(root, "first"), Path(root, "second")), 1)
+            self.assertIn("4 values differ, key/shape/dtype mismatches: 1\n", output.getvalue())
+            self.assertIn("data/demo_0/actions[0, 0]", output.getvalue())
+            self.assertIn("data/demo_2/actions", output.getvalue())
+
+    def test_failed_update_preserves_both_originals(self):
+        names = ("out.hdf5", "targets.npz")
+        replace = Path.replace
+        with tempfile.TemporaryDirectory() as root:
+            golden = Path(root, "golden")
+            self.enterContext(patch.object(check_common, "GOLDEN_DIR", golden))
+
+            def write(name, contents):
+                self.assertTrue(Path(root, name).resolve().is_relative_to(Path(root).resolve()))
+                Path(root, name).write_bytes(contents)
+
+            def update(files=names):
+                self.assertTrue(golden.resolve().is_relative_to(Path(root).resolve()))
+                with check_common.golden_files(write=True):
+                    check_common.write_golden(files, Path(root))
+
+            def fail_second(source, target):
+                if target.exists() and target.read_bytes() == b"obsolete":
+                    raise PermissionError(target)
+                if target == golden / names[1]:
+                    fd = os.open(golden, os.O_RDONLY)
+                    self.addCleanup(os.close, fd)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    raise PermissionError(target)
+                return replace(source, target)
+
+            for name in names:
+                write(name, b"old")
+            with patch.object(Path, "replace", fail_second), self.assertRaises(PermissionError):
+                update()
+            self.assertEqual(list(golden.iterdir()), [])
+            update()
+            write(names[0], b"new")
+            for fault, files, error in ((nullcontext(), (names[0], "missing"), FileNotFoundError),
+                                        (patch("os.access", return_value=False), names, PermissionError),
+                                        (patch.object(Path, "replace", fail_second), names, PermissionError)):
+                with fault, self.assertRaises(error):
+                    update(files)
+                self.assertEqual([(golden / n).read_bytes() for n in names], [b"old", b"old"])
+                self.assertEqual(set(golden.iterdir()), {golden / n for n in names})
+            write(names[1], b"new")
+            update()
+            self.assertEqual([(golden / n).read_bytes() for n in names], [b"new", b"new"])
+
+            write(names[0], b"obsolete")
+            with patch.object(Path, "replace", fail_second), self.assertRaises(check_common.CheckFailed) as error:
+                update()
+            backup, = golden.glob("*/out.hdf5.old")
+            self.assertIn(str(backup.parent), str(error.exception))
+            self.assertEqual(backup.read_bytes(), b"new")
+            with self.assertRaises(check_common.CheckFailed), check_common.golden_files(write=False):
+                self.fail("Read a partially restored recording")
 
 
 class LayerUnitsTest(unittest.TestCase):
@@ -77,20 +141,27 @@ class ReplayProgramTest(unittest.TestCase):
                 self.read(actions=np.zeros((count, 5, 14)), lengths=np.ones(count, dtype=int),
                           pot_pose=poses, cooktop_pose=poses)
 
-    def test_recording_requires_matching_assets(self):
+    def test_recording_requires_matching_metadata(self):
         expected = {"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/model")}
+        assets = '{"pot":"Pot_eval/model"}'
+        task = '{"env_name":"task","type":2}'
+        invalid = check_common.CheckFailed
+        cases = [(1, task, assets, None), (1, task, None, KeyError), (1, task, "invalid", ValueError),
+                 (1, task, "{}", invalid), (1, task, '{"pot":"Pot_eval/other"}', invalid)]
+        cases.extend((version, task, assets, invalid) for version in (None, 0, 2, 1.0))
+        cases.extend((1, args, assets, invalid) for args in (None, "invalid", "[]", "{}", '{"env_name":"other"}'))
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "replay.hdf5")
-            for value, error in (('{"pot":"Pot_eval/model"}', None), (None, KeyError),
-                                 ("invalid", ValueError), ("{}", check_common.CheckFailed),
-                                 ('{"pot":"Pot_eval/other"}', check_common.CheckFailed)):
+            for version, args, paths, error in cases:
                 self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
                 with h5py.File(path, "w") as file:
                     data = file.create_group("data")
-                    if value is not None:
-                        data.attrs["ASSETS_INSTANCE_PATHS"] = value
-                with self.subTest(value=value), self.assertRaises(error) if error else nullcontext():
-                    check_common.assert_recording_assets(path, expected)
+                    for group, key, value in ((file, "format_version", version), (data, "env_args", args),
+                                              (data, "ASSETS_INSTANCE_PATHS", paths)):
+                        if value is not None:
+                            group.attrs[key] = value
+                with self.subTest(case=(version, args, paths)), self.assertRaises(error) if error else nullcontext():
+                    check_common.assert_recording_metadata(path, expected, "task")
 
     def test_recording_requires_all_steps_of_each_sequence(self):
         path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
@@ -98,8 +169,9 @@ class ReplayProgramTest(unittest.TestCase):
         golden = check_common.GOLDEN_DIR / "yam_replay.hdf5"
         required = {"initial_state/articulation/left_arm/joint_velocity": 8, "states/rigid_object/pot/root_pose": 7,
                     "obs/right_gripper_state": 1}
-        check_common.assert_recording(golden, program, required)
-        arrays = check_common.read_arrays(golden)
+        with check_common.golden_files(write=False):
+            check_common.assert_recording(golden, program, required)
+            arrays = check_common.read_arrays(golden)
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "replay.hdf5")
             faults = [(f"data/demo_0/{key}", axis) for key in (*required, "actions", "processed_actions")

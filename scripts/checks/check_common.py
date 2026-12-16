@@ -1,10 +1,14 @@
 import argparse
 import enum
+import fcntl
+import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from pathlib import Path
 
@@ -83,7 +87,18 @@ def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
         return ReplayProgram(expected_width=expected_width, **{key: data[key] for key in keys})
 
 
-def assert_recording_assets(path: Path, expected: dict[str, str]) -> None:
+def assert_recording_metadata(path: Path, expected: dict[str, str], task: str) -> None:
+    with h5py.File(path, "r") as file:
+        version = file.attrs.get("format_version")
+        if not isinstance(version, np.integer) or version != 1:
+            raise CheckFailed(f"{path}: expected format_version 1, found {version!r}")
+        raw = file["data"].attrs.get("env_args")
+        try:
+            args = json.loads(raw)
+        except (TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise CheckFailed(f"{path}: invalid env_args {raw!r}") from error
+        if not isinstance(args, dict) or args.get("env_name") != task:
+            raise CheckFailed(f"{path}: expected env_name {task!r}, found env_args {args!r}")
     found = read_asset_paths(path, REPO_ROOT / "objects")
     if found != expected:
         raise CheckFailed(f"{path}: expected assets {expected}, found {found}")
@@ -140,25 +155,41 @@ def datasets(group: h5py.Group):
             yield from datasets(item)
 
 
-def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> list[str]:
-    found = [f"{name}: key {key} is in only one file" for key in sorted(a.keys() ^ b.keys())]
+@dataclass(frozen=True)
+class Difference:
+    message: str
+    values: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.values is not None and self.values < 1:
+            raise ValueError(f"Expected a positive difference count, found {self.values}")
+
+
+def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> list[Difference]:
+    found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
     for key in sorted(a.keys() & b.keys()):
         x, y = np.asarray(a[key]), np.asarray(b[key])
         if x.shape != y.shape or x.dtype != y.dtype:
-            found.append(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
+            found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
         elif x.tobytes() != y.tobytes():
             x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
-            index = np.unravel_index(np.flatnonzero((x_bytes != y_bytes).any(axis=1))[0], x.shape)
-            found.append(f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}")
+            changed = (x_bytes != y_bytes).any(axis=1)
+            index = np.unravel_index(changed.argmax(), x.shape)
+            message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
+            found.append(Difference(message, np.count_nonzero(changed)))
     return found
 
 
 def compare_dirs(names: Sequence[str], first: Path, second: Path) -> int:
-    found = [line for name in names
-             for line in compare_arrays(name, read_arrays(first / name), read_arrays(second / name))]
-    for line in found:
-        print(f"[CHECK] differs {line}")
-    print(f"[CHECK] {'FAIL' if found else 'PASS'}: {len(found)} values differ")
+    found = [diff for name in names
+             for diff in compare_arrays(name, read_arrays(first / name), read_arrays(second / name))]
+    for diff in found:
+        print(f"[CHECK] differs {diff.message}")
+    count = sum(diff.values for diff in found if diff.values is not None)
+    structural = sum(diff.values is None for diff in found)
+    summary = "1 value differs" if count == 1 else f"{count} values differ"
+    summary += f", key/shape/dtype mismatches: {structural}" if structural else ""
+    print(f"[CHECK] {'FAIL' if found else 'PASS'}: {summary}")
     return int(bool(found))
 
 
@@ -172,16 +203,54 @@ def assert_golden_code() -> None:
         raise CheckFailed(f"Code differs from {GOLDEN_CODE_COMMIT}:\n{changed}{untracked}")
 
 
-def finish(args: argparse.Namespace, names: Sequence[str], output_dir: Path) -> int:
-    if args.output_dir is not None:
-        return 0
-    if args.write_golden:
-        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+def restore_golden(staged: Path, dest: Path, backup: Path | None) -> None:
+    if staged.exists():
+        return
+    if backup is not None:
+        backup.replace(dest)
+    else:
+        dest.unlink()
+
+
+def write_golden(names: Sequence[str], output_dir: Path) -> None:
+    stage = GOLDEN_DIR / ".pending"
+    stage.mkdir()
+    rollback = ExitStack()
+    try:
         for name in names:
-            shutil.copyfile(output_dir / name, GOLDEN_DIR / name)
-        print(f"[CHECK] wrote {len(names)} golden files")
-        return 0
-    return compare_dirs(names, output_dir, GOLDEN_DIR)
+            dest = GOLDEN_DIR / name
+            if dest.is_symlink() or (dest.exists() and not (
+                    dest.is_file() and dest.stat().st_mode & 0o222 and os.access(dest, os.W_OK))):
+                raise PermissionError(f"Cannot overwrite {dest}")
+            shutil.copyfile(output_dir / name, stage / name)
+            backup = stage / (name + ".old") if dest.exists() else None
+            if backup is not None:
+                backup.hardlink_to(dest)
+                shutil.copymode(dest, stage / name)
+            rollback.callback(restore_golden, stage / name, dest, backup)
+        for name in names:
+            (stage / name).replace(GOLDEN_DIR / name)
+        rollback.pop_all()
+    finally:
+        try:
+            rollback.close()
+        except OSError as error:
+            raise CheckFailed(f"Golden rollback failed: {error}. Staging directory: {stage}") from error
+        shutil.rmtree(stage)
+
+
+@contextmanager
+def golden_files(write: bool):
+    if write:
+        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+    directory = os.open(GOLDEN_DIR, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        if (pending := GOLDEN_DIR / ".pending").exists():
+            raise CheckFailed(f"Unfinished golden update. Check the files in {pending}")
+        yield
+    finally:
+        os.close(directory)
 
 
 def run_twice(names: Sequence[str], argv: list[str]) -> int:

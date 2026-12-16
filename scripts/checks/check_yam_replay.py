@@ -4,7 +4,7 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 import check_common
@@ -34,26 +34,34 @@ def checked_output() -> Iterator[Path]:
         parser.error(f"YAM replay requires --device cpu, found {args.device}")
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
-    if args.write_golden:
-        check_common.assert_golden_code()
-    elif args.output_dir is not None:
-        args.output_dir.mkdir(parents=True)
-    else:
-        check_common.assert_recording_assets(check_common.GOLDEN_DIR / HDF5_NAME, dict(ASSETS))
-    exit_code = 1
-    app = launch_app(args)
-    try:
-        print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
-        print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
-        with tempfile.TemporaryDirectory() as temporary:
-            output = args.output_dir or Path(temporary)
-            yield output
-            exit_code = check_common.finish(args, OUTPUT_NAMES, output)
-    finally:
-        if sys.exception() is not None:
-            traceback.print_exc()
-            exit_code = 1
-        app.close(exit_code)
+    with nullcontext() if args.output_dir else check_common.golden_files(args.write_golden):
+        if args.write_golden:
+            check_common.assert_golden_code()
+        elif args.output_dir is not None:
+            args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
+            if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
+                parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
+            args.output_dir.mkdir(parents=True)
+        else:
+            check_common.assert_recording_metadata(check_common.GOLDEN_DIR / HDF5_NAME, dict(ASSETS), TASK)
+        exit_code = 1
+        app = launch_app(args)
+        try:
+            print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
+            print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
+            with tempfile.TemporaryDirectory() as temporary:
+                output = args.output_dir or Path(temporary)
+                yield output
+                if args.write_golden:
+                    check_common.write_golden(OUTPUT_NAMES, output)
+                    print(f"[CHECK] wrote {len(OUTPUT_NAMES)} golden files")
+                exit_code = 0 if args.write_golden or args.output_dir else check_common.compare_dirs(
+                    OUTPUT_NAMES, output, check_common.GOLDEN_DIR)
+        finally:
+            if sys.exception() is not None:
+                traceback.print_exc()
+                exit_code = 1
+            app.close(exit_code)
 
 
 def place_object(env, name: str, pose_m: np.ndarray) -> None:
@@ -68,10 +76,11 @@ def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_ge
     assets = dict(ASSETS)
     env = create_task_environment(task_name=TASK, assets_instance_paths=assets, init_joint_pos_randomization=0.0,
                                   mode="teleoperation", device="cpu", enable_gripper_grasp_clamp=True,
-                                  enable_grasp_ray_viz=False)
+                                  enable_grasp_ray_viz=False, disable_default_recorder=True)
     with closing(env):
         env.cfg.env_name = TASK
         check_common.assert_layer_units(env.sim.stage, usd, usd_geom)
+        env.cfg.recorders = type(env.cfg)().recorders
         recorder = recorder_type(env, output_dir=str(output_dir), output_filename=Path(HDF5_NAME).stem,
                                  demos_per_asset=len(program.lengths), flush_every_n_steps=100)
         with closing(recorder):
@@ -102,7 +111,7 @@ def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_ge
         for side in ("left", "right"):
             widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
         check_common.assert_recording(output_dir / HDF5_NAME, program, widths)
-        check_common.assert_recording_assets(output_dir / HDF5_NAME, assets)
+        check_common.assert_recording_metadata(output_dir / HDF5_NAME, assets, TASK)
         np.savez(output_dir / TARGETS_NAME, **outputs)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
 
