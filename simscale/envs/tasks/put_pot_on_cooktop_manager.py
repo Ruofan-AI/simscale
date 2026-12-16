@@ -1,13 +1,13 @@
 """PutPotOnCooktop task environment: pick pot and place it on top of cooktop.
 
 Two-stage bimanual task implemented with IsaacLab's ManagerBasedRLEnv framework.
-Stage flags latch True once earned and are cleared on episode reset.
+The pick flag latches once earned; the place flag holds only while the pot rests on the
+cooktop. Both clear on episode reset.
 """
 
 import os
 import torch
 import gymnasium as gym
-import math
 from typing import Dict, Any
 
 from isaaclab.managers import SceneEntityCfg
@@ -41,7 +41,8 @@ class PutPotOnCooktopManager(YamBimanualEnv):
 
     Stage 1 (pick): lift pot above its initial height with both arms grasping.
     Stage 2 (place): rest pot on top of cooktop with grippers released.
-    Both stages require a configurable number of consecutive successful steps before latching.
+    Both stages require a configurable number of consecutive successful steps. Pick then
+    latches; place holds only while the pot stays on the cooktop.
     """
 
     def __init__(self, cfg: PutPotOnCooktopManagerEnvCfg, render_mode: str | None = None, **kwargs):
@@ -89,10 +90,8 @@ class PutPotOnCooktopManager(YamBimanualEnv):
 
         self.pot_height = pot_height
         self.cooktop_height = cooktop_height
-
-        pot_xy_radius = math.sqrt(size_info_0['size']['x'] ** 2 + size_info_0['size']['y'] ** 2) / 2.0
-        cooktop_xy_radius = math.sqrt(size_info_1['size']['x'] ** 2 + size_info_1['size']['y'] ** 2) / 2.0
-        self.ontop_xy_threshold = max(pot_xy_radius, cooktop_xy_radius)
+        # The pot centre must lie over the cooktop's top face, in the cooktop frame.
+        self.cooktop_face_xy = (tuple(size_info_1['min'][:2]), tuple(size_info_1['max'][:2]))
 
         self._update_reward_parameters_in_config(cfg)
 
@@ -101,7 +100,7 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         self.pick_by_two_hands = pick_by_two_hands
         self.check_gripper_release_for_ontop = check_gripper_release_for_ontop
         self.is_evaluation_mode = is_evaluation_mode
-        # Both hands must release pot for the on-top stage to latch.
+        # Both hands must release the pot for the on-top stage to count.
         self.gripper_release_mode = "both"
 
         self.task_stage = 0
@@ -184,11 +183,11 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         }
 
     def update_stage_success(self):
-        """Evaluate and latch per-stage success after each step.
+        """Evaluate per-stage success after each step.
 
         Stage 1 (pick): requires ``_pick_required_consecutive_steps`` of continuous pick success.
-        Stage 2 (on-top): only checked once stage 1 has latched; requires consecutive on-top success.
-        Both stages latch permanently until the next episode reset.
+        Stage 2 (on-top): only checked once stage 1 has latched; True while the pot has rested
+        on the cooktop for at least the required consecutive steps, False once it leaves.
         """
         num_envs = self.num_envs
 
@@ -214,20 +213,21 @@ class PutPotOnCooktopManager(YamBimanualEnv):
             SceneEntityCfg("cooktop"),
             pot_height=self.pot_height,
             cooktop_height=self.cooktop_height,
+            cooktop_face_xy=self.cooktop_face_xy,
             height_tolerance=self._ontop_height_tolerance_m,
-            xy_tolerance=self.ontop_xy_threshold,
             orientation_tolerance=self._ontop_orientation_tolerance_rad,
             check_gripper_release=self.check_gripper_release_for_ontop,
             gripper_release_mode=self.gripper_release_mode,
             grasp=self.robot
         )
 
-        mask_check = self.stage1_success & ~self.stage2_success
-        mask_increment = ontop_success & mask_check
-        mask_reset = ~ontop_success & mask_check
-        self._consecutive_ontop_steps[mask_increment] += 1
-        self._consecutive_ontop_steps[mask_reset] = 0
-        self.stage2_success |= (self._consecutive_ontop_steps >= self._ontop_required_consecutive_steps)
+        # Place does not latch: the pot must still rest on the cooktop. Generation keeps
+        # moving the arms after the place, and a knocked-off pot is not a success.
+        ontop_now = ontop_success & self.stage1_success
+        self._consecutive_ontop_steps = torch.where(
+            ontop_now, self._consecutive_ontop_steps + 1, torch.zeros_like(self._consecutive_ontop_steps)
+        )
+        self.stage2_success = self._consecutive_ontop_steps >= self._ontop_required_consecutive_steps
 
         # Log stage transitions in yellow when recording.
         changed = torch.any(self.stage1_success != self._prev_stage1_success) or torch.any(self.stage2_success != self._prev_stage2_success)
@@ -239,7 +239,7 @@ class PutPotOnCooktopManager(YamBimanualEnv):
         self._prev_stage2_success = self.stage2_success.clone()
 
     def get_task_success(self):
-        """Return per-environment task success (both stages latched).
+        """Return per-environment task success: picked, and the pot rests on the cooktop now.
 
         Returns:
             torch.Tensor: Boolean tensor of shape (num_envs,).
@@ -296,7 +296,7 @@ class PutPotOnCooktopManager(YamBimanualEnv):
             obs_dict: Observation dictionary.
             extras: Extra info dictionary.
         """
-        # Clear latched stage flags only for the envs being reset (env_ids=None resets all).
+        # Clear stage flags only for the envs being reset (env_ids=None resets all).
         self.reset_success_check(env_ids)
         obs_dict, extras = super().reset(warm_up=warm_up, seed=seed, env_ids=env_ids, options=options)
         n_reset = self.num_envs if env_ids is None else len(env_ids)
