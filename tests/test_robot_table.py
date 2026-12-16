@@ -80,5 +80,20 @@ class RegistrySelection(unittest.TestCase):
             robot_from_config(get_task_config(None, None, robot_overrides("aloha")))
 
 
+
+class EndpointStreamTest(unittest.TestCase):
+    def test_command_after_extra_reset_write_starts_at_next_physics_step(self):
+        from simscale.robot.openarm.response import Response
+        from simscale.robot.openarm.stream import EndpointStream
+
+        home = np.array([0, 0, 0, np.pi / 2, 0, 0, 0])
+        stream = EndpointStream(Response.from_assets("left"), home)
+        stream.reset(home)
+        stream.advance(home, home, np.zeros(7))  # env.reset writes the actuators once more
+        stream.align()
+        stream.advance(home + 0.01, home, np.zeros(7))
+        np.testing.assert_allclose(stream.velocity, 0.01 / 0.025)
+
+
 if __name__ == "__main__":
     unittest.main()
