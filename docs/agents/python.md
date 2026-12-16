@@ -3,7 +3,8 @@
 ## Code and tests
 
 - Keep imports at module scope, outside functions and classes.
-- Put imports at the top of the module, except when `docs/agents/isaac-sim.md` requires a later import.
+- Unless `docs/agents/isaac-sim.md` requires a later import, put imports at the top of the module.
+- During review, check the placement of each import inside a block at module scope. Ruff can miss late imports inside these blocks.
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
 - Write an Isaac Lab config as a `configclass`, as the repo does. This is an exception to the immutable-record rule of `AGENTS.md`, because Isaac Lab and the repo change configs after they build them.
 - Write each test as a method of a `unittest.TestCase` subclass.
