@@ -5,7 +5,7 @@ import importlib
 import math
 
 from simscale.configs import loader
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import get_robot, robot_from_config
 
 TASKS = {
     "pot": ("PutPotOnCooktop-v0", "put_pot_on_cooktop", "PutPotOnCooktopManagerEnvCfg"),
@@ -89,7 +89,7 @@ def resolve_task_settings(task, side, device, mode="replay", config_overrides=No
     cfg = getattr(module, class_name)()
     resolved = loader.resolve(env_name, mode, overrides=config_overrides)
     _apply_resolved_config(cfg, resolved)
-    spec = get_robot("yam", overrides=resolved.get("robot"))
+    spec = robot_from_config(resolved)
     if spec.name != "yam" or not spec.disable_gravity:
         raise ValueError("This fixture requires the YAM robot and a gravity-disabled arm")
     cfg._robot_spec = spec

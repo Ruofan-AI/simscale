@@ -22,8 +22,7 @@ from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
 from simscale.robot.bimanual_robot import BimanualRobot
-from simscale.robot.spec import get_robot
-from simscale.robot.yam import ROBOT
+from simscale.robot.spec import robot_from_config
 from simscale.utils.recorders import (
     LeRobotRecorderManager,
     ManualControlRecorderManager,
@@ -64,7 +63,7 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
         cfg.scene.workstation.spawn.usd_path = resolve_workstation_usd_path(
             cfg_yaml['workstation']['asset']
         )
-    # Grasp-detection thresholds are a robot property (configs/robot/yam.yaml grasp:) read by
+    # Grasp-detection thresholds are a robot property (configs/robot/<name>.yaml grasp:) read by
     # the robot model; the per-task grasp_detect block (which arm grasps which object) drives
     # configure_contact_sensors in make_task_env.
     # Per-object mass and CCD from the task YAML objects: block. Mass is applied to rigid
@@ -235,14 +234,9 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     cfg._object_names = list((cfg_yaml.get('objects') or {}).keys())
     _apply_resolved_config(cfg, cfg_yaml)
 
-    # Resolve the task's robot once, then use the same spec for timing, the scene,
-    # actions, contact sensors and the runtime robot.
-    robot_overrides = cfg_yaml.get('robot')
-    robot_spec = (
-        get_robot(ROBOT.name, overrides=robot_overrides)
-        if robot_overrides
-        else ROBOT
-    )
+    # Resolve the selected robot once (robot.name plus the task's robot overrides), then use
+    # the same spec for timing, the scene, actions, contact sensors and the runtime robot.
+    robot_spec = robot_from_config(cfg_yaml)
     print(f"[INFO] Creating {env_name} in {mode} mode with robot {robot_spec.name}")
     renderer_cfg = camera_config(
         kwargs.pop("camera_renderer", None),
@@ -288,7 +282,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         if _primary:
             cfg._grasp_target = _primary[0]
 
-    # Use the session device when supplied, falling back to the mode default.
+    # Use the session device when supplied, falling back to the robot's, then the mode default.
     device_override = kwargs.pop('device', None)
     if device_override is not None:
         cfg.sim.device = device_override
