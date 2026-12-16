@@ -338,6 +338,17 @@ class StreamingRecorderManager(RecorderManager):
         if self._dataset_file_handler is not None:
             self._dataset_file_handler.chunks_length = self._flush_steps
             self._dataset_file_handler.compression = self._compression
+            # Replay and annotation rebuild the recorded robot from env_args["robot"], and
+            # one action row spans env_args["step_dt"] seconds.
+            current = {"robot": env.cfg._robot_spec.name, "step_dt": float(env.step_dt),
+                       "physics_dt": float(env.physics_dt)}
+            stored = self._dataset_file_handler._hdf5_data_group.attrs.get("env_args")
+            recorded = json.loads(stored) if stored is not None else {}
+            for key in ("robot", "step_dt"):
+                if recorded.get(key) not in (None, current[key]):
+                    raise ValueError(f"Cannot resume HDF5 recorded with {key} {recorded[key]!r} "
+                                     f"using {key} {current[key]!r}")
+            self._dataset_file_handler.add_env_args(current)
 
     @property
     def flush_steps(self) -> int:

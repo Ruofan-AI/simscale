@@ -14,11 +14,15 @@ From the repository root::
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
-from simscale.configs import resolve_device
+import h5py
+
+from simscale.configs import resolve_device, robot_overrides
+from simscale.configs.loader import deep_merge
 from simscale.configs.profile import load_task_profile
 from simscale.envs.launcher import add_simulation_args, launch_app
 
@@ -26,6 +30,9 @@ from simscale.envs.launcher import add_simulation_args, launch_app
 parser = argparse.ArgumentParser(description="Annotate demonstrations for MimicGen data generation.")
 parser.add_argument("--task", type=str, required=True, 
                     help="Name of the Mimic task (e.g., PutPotOnCooktop-Mimic-v0)")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the dataset (a configs/robot/<name>.yaml). "
+                         "Default: the dataset's env_args robot, else the task config's robot.")
 parser.add_argument("--input_file", type=str, required=True,
                     help="Path to input HDF5 dataset with teleoperation recordings")
 parser.add_argument("--output_file", type=str, required=True,
@@ -48,7 +55,11 @@ if not os.path.isfile(args.input_file):
     parser.error(f"Input file not found: {args.input_file}")
 if Path(args.output_file).with_suffix(".hdf5").exists():
     parser.error(f"Annotation output already exists: {args.output_file}. Choose a new filename.")
-args.device = resolve_device(args.task, "replay", args.device)
+# Rebuild the robot that recorded the dataset.
+if args.robot is None:
+    with h5py.File(args.input_file, "r") as stream:
+        args.robot = json.loads(stream["data"].attrs.get("env_args", "{}")).get("robot")
+args.device = resolve_device(args.task, "replay", args.device, robot_overrides(args.robot))
 
 # Launch IsaacLab
 simulation_app = launch_app(args)
@@ -407,7 +418,7 @@ def main():
     env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
         mode="replay",  # replay mode: num_envs=1, terminations disabled
         device=args.device,
         seed=args.seed,

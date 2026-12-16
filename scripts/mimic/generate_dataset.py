@@ -45,12 +45,16 @@ from simscale.datasets.metadata import copy_source_metadata
 from simscale.envs.launcher import add_simulation_args, launch_app
 from simscale.rendering.settings import add_camera_resolution_args
 
-from simscale.configs import resolve_assets, parse_asset_args
+from simscale.configs import resolve_assets, parse_asset_args, robot_overrides
+from simscale.configs.loader import deep_merge
 
 # Parse arguments before launching IsaacLab
 parser = argparse.ArgumentParser(description="Generate demonstrations using MimicGen.")
 parser.add_argument("--task", type=str, required=True,
                     help="Name of the Mimic task (e.g., PutPotOnCooktop-Mimic-v0)")
+parser.add_argument("--robot", type=str, default=None,
+                    help="Robot that recorded the source demos (a configs/robot/<name>.yaml). "
+                         "Default: the input file's env_args robot, else the task config's robot.")
 parser.add_argument("--input_file", type=str, required=True,
                     help="Path to annotated HDF5 dataset (source demos)")
 parser.add_argument("--output_root", type=str, required=True,
@@ -432,9 +436,14 @@ except ValueError as exc:
     parser.error(f"Invalid --input_file '{args.input_file}': {exc}")
 print(f"[INFO] Validated {_annotated_episode_count} annotated source episode(s)")
 
+# Generate with the robot that recorded the source demos.
+if args.robot is None:
+    with h5py.File(args.input_file, "r") as stream:
+        args.robot = json.loads(stream["data"].attrs.get("env_args", "{}")).get("robot")
+
 # Use the same resolved device for launcher and task construction.
 from simscale.configs import resolve_device
-args.device = resolve_device(args.task, "mimicgen", args.device)
+args.device = resolve_device(args.task, "mimicgen", args.device, robot_overrides(args.robot))
 
 # Validate observation modalities before launching the simulator.
 from simscale.configs.schema import validate_observation_modalities
@@ -677,7 +686,7 @@ def main():
     env = create_task_environment(
         task_name=args.task,
         assets_instance_paths=assets_instance_paths,
-        config_overrides=task_profile.get("config_overrides", {}),
+        config_overrides=deep_merge(task_profile.get("config_overrides", {}), robot_overrides(args.robot) or {}),
         mode="mimicgen",  # MimicGen data generation mode
         observation_modalities=observation_modalities,
         enable_self_collisions=False,
