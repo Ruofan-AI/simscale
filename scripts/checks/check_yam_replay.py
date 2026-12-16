@@ -8,11 +8,7 @@ from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 import check_common
-import isaaclab.utils.math as pose_math
 import numpy as np
-import torch
-
-from simscale.envs.launcher import add_simulation_args, launch_app
 
 TASK = "PutPotOnCooktop-v0"
 OUTPUT_NAMES = ("yam_replay.hdf5", "yam_replay_targets.npz")
@@ -31,27 +27,21 @@ def assert_replay_recording(folder: Path, program: check_common.ReplayProgram) -
     widths = {f"{group}/{key}": size for group in ("initial_state", "states") for key, size in states.items()}
     for side in ("left", "right"):
         widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
-    check_common.assert_recording_metadata(folder / HDF5_NAME, dict(ASSETS), TASK)
+    check_common.assert_recording_metadata(folder / HDF5_NAME, dict(ASSETS), TASK, read_asset_paths)
     check_common.assert_recording(folder / HDF5_NAME, program, widths)
     program.assert_targets(check_common.read_arrays(folder / TARGETS_NAME), len(ARMS), joints["joint_position"])
 
 
 @contextmanager
-def checked_output() -> Iterator[tuple[Path, check_common.ReplayProgram]]:
-    parser = argparse.ArgumentParser(allow_abbrev=False, description="Check three YAM pot replays against the baseline.")
-    check_common.add_check_args(parser)
-    add_simulation_args(parser)
-    parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
+def checked_output(parser: argparse.ArgumentParser) -> Iterator[tuple[Path, check_common.ReplayProgram]]:
     args = parser.parse_args()
     if args.device != "cpu":
         parser.error(f"YAM replay requires --device cpu, found {args.device}")
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     program = check_common.read_replay_program(PROGRAM, expected_width=14)
-    with nullcontext() if args.output_dir else check_common.golden_files(args.write_golden):
-        if args.write_golden:
-            check_common.assert_golden_code()
-        elif args.output_dir is not None:
+    with nullcontext() if args.output_dir else check_common.golden_files(write=False):
+        if args.output_dir is not None:
             args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
             if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
                 parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
@@ -119,7 +109,23 @@ def replay(output_dir: Path, program: check_common.ReplayProgram, create_task_en
 
 
 if __name__ == "__main__":
-    with checked_output() as (output_dir, program):
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Check three YAM pot replays against the baseline.")
+    check_common.add_check_args(parser)
+    if "--write-golden" in sys.argv[1:]:
+        parser.epilog = "Use --help alone to see all simulator options."
+        mode, flags = parser.parse_known_args()
+        if mode.write_golden:
+            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], mode))
+
+    import isaaclab.utils.math as pose_math
+    import torch
+
+    from simscale.datasets.metadata import read_asset_paths
+    from simscale.envs.launcher import add_simulation_args, launch_app
+
+    add_simulation_args(parser)
+    parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
+    with checked_output(parser) as (output_dir, program):
         from pxr import Usd, UsdGeom
 
         from simscale.teleoperation.teleop_server import TeleopManagerWrapper

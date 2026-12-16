@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import nullcontext, redirect_stdout
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,9 +15,29 @@ import h5py
 import numpy as np
 
 from scripts.checks import check_common
+from simscale.datasets.metadata import read_asset_paths
+
+
+def write_fixture(root, path, text):
+    (root / path.parent.resolve().relative_to(root)).mkdir(parents=True, exist_ok=True)
+    (root / path.resolve().relative_to(root)).write_text(text)
 
 
 class ComparisonTest(unittest.TestCase):
+    def set_up_golden_repo(self, repo):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+
+        def git(*args):
+            self.assertTrue((repo / ".git").resolve().is_relative_to(repo.resolve()))
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("init", "-q", "--template=")
+        git("add", ".")
+        self.enterContext(patch.object(check_common, "GOLDEN_CODE_COMMIT", git("write-tree")))
+        self.enterContext(patch.object(check_common, "REPO_ROOT", repo))
+        return self.enterContext(patch.object(check_common, "GOLDEN_DIR", repo / "scripts/checks/data/golden"))
+
     def test_equal_inputs_give_no_difference(self):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
@@ -55,8 +76,8 @@ class ComparisonTest(unittest.TestCase):
         parser = argparse.ArgumentParser()
         check_common.add_check_args(parser)
         with tempfile.TemporaryDirectory() as root:
-            folder, golden = Path(root), Path(root, "golden")
-            self.enterContext(patch.object(check_common, "GOLDEN_DIR", golden))
+            folder = Path(root)
+            golden = self.set_up_golden_repo(folder)
             for name, key in (("out.hdf5", "data/demo_0/states/rigid_object/pot/root_pose"),
                               ("targets.npz", "joint_targets_0")):
                 path = folder / name
@@ -80,8 +101,7 @@ class ComparisonTest(unittest.TestCase):
         names = ("out.hdf5", "targets.npz")
         replace = Path.replace
         with tempfile.TemporaryDirectory() as root:
-            golden = Path(root, "golden")
-            self.enterContext(patch.object(check_common, "GOLDEN_DIR", golden))
+            golden = self.set_up_golden_repo(Path(root))
 
             def write(name, contents):
                 self.assertTrue(Path(root, name).resolve().is_relative_to(Path(root).resolve()))
@@ -130,10 +150,76 @@ class ComparisonTest(unittest.TestCase):
             with self.assertRaises(check_common.CheckFailed), check_common.golden_files(write=False):
                 self.fail("Read a partially restored recording")
 
+    def test_golden_replay_isolated_from_source_edits(self):
+        with tempfile.TemporaryDirectory(prefix="replay:") as root:
+            repo = Path(root).resolve()
+            checks = repo / "scripts/checks"
+            write = partial(write_fixture, repo)
+            for name in ("simscale/__init__.py", "objects/asset", "packages/library", "scripts/tool.py"):
+                write(repo / name, "")
+            write(repo / "simscale/config", "4")
+            golden = self.set_up_golden_repo(repo)
+            self.enterContext(patch.object(tempfile, "tempdir", root))
+            common = Path("scripts/checks/check_common.py").read_text()
+            write(checks / "check_common.py", common + f"\nGOLDEN_CODE_COMMIT = {check_common.GOLDEN_CODE_COMMIT!r}\n")
+            write(checks / "check_yam_replay.py", Path("scripts/checks/check_yam_replay.py").read_text())
+            write(checks / "replay.py", """import sys
+from pathlib import Path
+import numpy as np
+import simscale
+root = Path(sys.argv[1]).resolve()
+def safe(path):
+    return root / path.resolve().relative_to(root)
+
+config = root / "simscale/config"
+output = Path(sys.argv[sys.argv.index("--output-dir") + 1])
+safe(config).write_text("3")
+value = Path(simscale.__file__).with_name("config").read_text()
+if sys.argv[2] == "restore":
+    safe(config).write_text("4")
+safe(output).mkdir()
+for name in ("result.npz", "other.npz"):
+    np.savez(safe(output / name), decimation=int(value))
+""")
+            args = argparse.Namespace(write_golden=True, output_dir=None)
+            names = ("result.npz", "other.npz")
+
+            def run(action):
+                self.assertTrue(golden.resolve().is_relative_to(repo))
+                return check_common.run_golden(names, ["replay.py", root, action], args)
+
+            self.assertEqual(run("restore"), 0)
+            self.assertEqual(check_common.read_arrays(golden / names[0])["decimation"], 4)
+            for name in names:
+                write(golden / name, name)
+            replace = Path.replace
+
+            def edit_during_publication(source, target):
+                self.assertTrue(target.resolve().is_relative_to(repo))
+                if source.name == names[1]:
+                    write(repo / "simscale/config", "3")
+                return replace(source, target)
+
+            for action, edit in (("restore", patch.object(Path, "replace", edit_during_publication)),
+                                 ("keep", nullcontext())):
+                write(repo / "simscale/config", "4")
+                with edit, self.assertRaisesRegex(check_common.CheckFailed, "simscale/config"):
+                    run(action)
+                self.assertEqual([(golden / name).read_text() for name in names], list(names))
+            write(checks / "simscale.py", "raise RuntimeError('loaded live simscale')")
+            command = [sys.executable, checks / "check_yam_replay.py", "--write-golden"]
+            help_text = subprocess.check_output([*command, "--help"], cwd=repo, text=True)
+            self.assertIn("--write-golden", help_text)
+            self.assertNotIn("--device", help_text)
+            result = subprocess.run(command, cwd=repo, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Code differs from", result.stderr)
+
 
 class LayerUnitsTest(unittest.TestCase):
-    def test_importing_helpers_keeps_usd_and_torch_unloaded(self):
-        probe = "import sys\nfrom scripts.checks import check_common\nsys.exit('pxr' in sys.modules or 'torch' in sys.modules)"
+    def test_importing_helpers_keeps_simulator_and_project_unloaded(self):
+        probe = ("import sys\nfrom scripts.checks import check_common\n"
+                 "sys.exit(bool({'pxr', 'torch', 'simscale'}.intersection(sys.modules)))")
         subprocess.run([sys.executable, "-c", probe], check=True)
 
     def test_invalid_meters_per_unit_is_rejected(self):
@@ -202,7 +288,7 @@ class ReplayProgramTest(unittest.TestCase):
                         if value is not None:
                             group.attrs[key] = value
                 with self.subTest(case=(version, args, paths)), self.assertRaises(error) if error else nullcontext():
-                    check_common.assert_recording_metadata(path, expected, "task")
+                    check_common.assert_recording_metadata(path, expected, "task", read_asset_paths)
 
     def test_recording_requires_all_steps_of_each_sequence(self):
         path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
@@ -213,6 +299,11 @@ class ReplayProgramTest(unittest.TestCase):
         with check_common.golden_files(write=False), tempfile.TemporaryDirectory() as root:
             targets = check_common.read_arrays(check_common.GOLDEN_DIR / "yam_replay_targets.npz")
             program.assert_targets(targets, 2, 8)
+            dt_s = 0.00833333333333
+            for key, value in (("decimation", 3), ("decimation", np.int32(4)),
+                               ("physics_dt_s", np.nextafter(dt_s, 1.0)), ("physics_dt_s", complex(dt_s))):
+                with self.subTest(key=key), self.assertRaisesRegex(check_common.CheckFailed, key):
+                    program.assert_targets(targets | {key: np.asarray(value)}, 2, 8)
             for shape in ((370, 2, 8), (371, 1, 8), (371, 2, 7)):
                 with self.subTest(shape=shape), self.assertRaisesRegex(check_common.CheckFailed, "joint_targets_2"):
                     program.assert_targets(targets | {"joint_targets_2": np.zeros(shape)}, 2, 8)
@@ -259,21 +350,18 @@ class ReplayProgramTest(unittest.TestCase):
 
 
 class BaselineCommandsTest(unittest.TestCase):
-    def test_replay_rejects_abbreviated_repeat_before_launch(self):
-        result = subprocess.run([sys.executable, "scripts/checks/check_yam_replay.py", "--rep", "--device", "cuda:0"],
-                                capture_output=True, text=True)
+    def test_replay_options_before_launch(self):
+        command = [sys.executable, "scripts/checks/check_yam_replay.py"]
+        help_text = subprocess.check_output([*command, "--help"], text=True)
+        self.assertLessEqual({"--headless", "--device"}, set(help_text.split()))
+        result = subprocess.run([*command, "--rep", "--device", "cuda:0"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("unrecognized arguments: --rep", result.stderr)
 
     def test_runner_selection(self):
         with tempfile.TemporaryDirectory() as root:
             runner = Path(root, "scripts/checks/run_yam_baseline.py")
-
-            def write(path, text):
-                self.assertTrue(path.parent.resolve().is_relative_to(Path(root).resolve()))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
-                path.write_text(text)
+            write = partial(write_fixture, Path(root).resolve())
 
             def run(*args):
                 return subprocess.run([sys.executable, runner, *args], text=True, capture_output=True)

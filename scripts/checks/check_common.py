@@ -6,20 +6,20 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
+from functools import partial
 from pathlib import Path
 
 import h5py
 import numpy as np
 
-from simscale.datasets.metadata import read_asset_paths
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
-GOLDEN_CODE_COMMIT = "2daf695"
+GOLDEN_CODE_COMMIT = "2daf695eba9ef1acfecf78ce163b55fe9bef2729"
 
 
 class CheckFailed(Exception):
@@ -96,6 +96,9 @@ class ReplayProgram:
         actual = {key: value.shape for key, value in arrays.items()}
         if actual != expected:
             raise CheckFailed(f"Joint targets: expected {expected}, found {actual}")
+        for key, value in (("physics_dt_s", np.float64(0.00833333333333)), ("decimation", np.int64(4))):
+            if arrays[key].dtype != value.dtype or arrays[key] != value:
+                raise CheckFailed(f"{key}: expected {value!r}, found {arrays[key]!r}")
 
 
 def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
@@ -112,7 +115,8 @@ def assert_integer_attribute(group: h5py.Group, name: str, expected: int) -> Non
         raise CheckFailed(f"{group.file.filename}:{group.name}: expected {name} {expected}, found {value!r}")
 
 
-def assert_recording_metadata(path: Path, expected: dict[str, str], task: str) -> None:
+def assert_recording_metadata(path: Path, expected: dict[str, str], task: str,
+                              read_asset_paths: Callable[[Path, Path], dict[str, str]]) -> None:
     with h5py.File(path, "r") as file:
         assert_integer_attribute(file, "format_version", 1)
         raw = file["data"].attrs.get("env_args")
@@ -226,10 +230,13 @@ def compare_dirs(names: Sequence[str], first: Path, second: Path) -> int:
 
 def assert_golden_code() -> None:
     paths = ["simscale", "scripts", ":(exclude)scripts/checks"]
-    changed = subprocess.run(["git", "diff", "--name-only", GOLDEN_CODE_COMMIT, "--", *paths],
-                             cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout
-    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "--", *paths],
-                               cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout
+    with tempfile.TemporaryDirectory() as folder:
+        env = os.environ | {"GIT_INDEX_FILE": str(Path(folder, "index"))}
+        git = partial(subprocess.check_output, cwd=REPO_ROOT, text=True)
+        git(["git", "read-tree", GOLDEN_CODE_COMMIT], env=env)
+        diff = ["git", "diff", "--name-only", GOLDEN_CODE_COMMIT, "--", *paths]
+        changed = git(diff, env=env) or git(diff)
+        untracked = git(["git", "ls-files", "--others", "--exclude-standard", "--", *paths], env=env)
     if changed or untracked:
         raise CheckFailed(f"Code differs from {GOLDEN_CODE_COMMIT}:\n{changed}{untracked}")
 
@@ -261,6 +268,7 @@ def write_golden(names: Sequence[str], output_dir: Path) -> None:
             rollback.callback(restore_golden, stage / name, dest, backup)
         for name in names:
             (stage / name).replace(GOLDEN_DIR / name)
+        assert_golden_code()
         rollback.pop_all()
     finally:
         try:
@@ -293,6 +301,30 @@ def finish_outputs(names: Sequence[str], output: Path, args: argparse.Namespace)
         write_golden(names, output)
         print(f"[CHECK] wrote {len(names)} golden files")
     return 0
+
+
+def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) -> int:
+    with golden_files(write=True), tempfile.TemporaryDirectory() as temporary:
+        assert_golden_code()
+        root = Path(temporary)
+        archive = root / "source.tar"
+        subprocess.run(["git", "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
+                        "--", "simscale", "scripts", "objects", "packages"], cwd=REPO_ROOT, check=True)
+        with tarfile.open(archive) as source:
+            source.extractall(root, filter="data")
+        checks = Path("scripts/checks")
+        (root / checks).mkdir(exist_ok=True)
+        script = checks / Path(argv[0]).name
+        for path in (script, checks / "check_common.py"):
+            shutil.copyfile(REPO_ROOT / path, root / path)
+        paths = (".", "packages/simscale_teleop", "packages/joylo", os.getenv("PYTHONPATH"))
+        output = root / "output"
+        code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
+                              cwd=root, env=os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, paths))}).returncode
+        if code:
+            return code
+        assert_golden_code()
+        return finish_outputs(names, output, args)
 
 
 def run_twice(names: Sequence[str], argv: list[str]) -> int:
