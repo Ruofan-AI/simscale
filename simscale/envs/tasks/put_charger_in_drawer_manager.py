@@ -5,13 +5,13 @@ Three-stage bimanual task:
   Stage 2 (open):  at least one drawer's prismatic joint opens past 5 cm.
   Stage 3 (place): the charger is stably resting in a drawer cavity (height-based check, see
                    ``_charger_placed_in_drawer``) AND the left arm has released the charger.
-                   Latches independently of whether the drawer is later closed.
+                   Holds only while the charger stays in the drawer, whether open or closed.
 
-Task success: all three stages latched AND every drawer joint is within
-``drawer_closed_threshold_m`` of zero. Closing the drawer is folded into task
-success rather than stage 3 so the placement act is credited the moment it happens.
+Task success: pick and open latched, the charger in a drawer now, AND every drawer
+joint within ``drawer_closed_threshold_m`` of zero. Closing the drawer is folded into
+task success rather than stage 3 so the placement act is credited the moment it happens.
 
-Stage flags latch True once earned and are cleared on episode reset.
+Pick and open flags latch once earned. All flags clear on episode reset.
 The reward credits full task success once. The stage weights contribute to q_score.
 """
 
@@ -203,7 +203,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         )
         print("[INFO] - Stage 3 (place): charger stably placed in drawer cavity + left arm released")
         print(
-            f"[INFO] - Task success:    all 3 stages latched + all drawers <= {self.drawer_closed_threshold_m * 100:.1f} cm"
+            f"[INFO] - Task success:    pick + open latched, charger placed now + all drawers <= {self.drawer_closed_threshold_m * 100:.1f} cm"
         )
         print(
             f"[INFO] - Consecutive-step requirements: pick={self._pick_required}, open={self._open_required}, place={self._place_required}"
@@ -259,9 +259,9 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         }
 
     def get_task_success(self) -> torch.Tensor:
-        """Return True per env when all three stages are latched AND the drawer is closed.
+        """Return True per env when picked, opened, the charger is in a drawer, and the drawer is closed.
 
-        Stage 3 latches on placement independently of drawer state; the closed-drawer
+        Stage 3 holds on placement independently of drawer state; the closed-drawer
         requirement is folded here so the episode terminates only after the full sequence.
 
         Returns:
@@ -322,11 +322,12 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         return height_above_init & height_below_top & height_stable
 
     def update_stage_success(self):
-        """Evaluate and latch the three stage-success flags after each step.
+        """Evaluate the three stage-success flags after each step.
 
         Stage 1 needs ``_pick_required`` consecutive pick-success steps before latching.
         Stage 2 is only checked once stage 1 has latched (any cause of drawer opening counts).
-        Stage 3 is only checked once stage 2 has latched; requires stable placement + release.
+        Stage 3 is only checked once stage 2 has latched; requires stable placement + release,
+        and holds only while the charger stays placed.
         """
         # Keep the charger-Z ring buffer current every step for the stage-3 stability gate.
         self._update_charger_z_history()
@@ -361,19 +362,15 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             self._consecutive_open_steps[mask_reset_open] = 0
             self.stage2_success |= self._consecutive_open_steps >= self._open_required
 
-        # Stage 3: charger stably placed in an open drawer + left arm released.
-        # The drawer-closed requirement is intentionally deferred to get_task_success()
-        # so the placement act is credited independently of the close-the-drawer motion.
-        if torch.any(self.stage2_success & ~self.stage3_success):
-            mask_check_place = self.stage2_success & ~self.stage3_success
-            placed = self._charger_placed_in_drawer()
-            left_grasping_charger, _ = self.robot.is_grasping()
-            place_success = placed & (~left_grasping_charger)
-            mask_increment_place = place_success & mask_check_place
-            mask_reset_place = ~place_success & mask_check_place
-            self._consecutive_place_steps[mask_increment_place] += 1
-            self._consecutive_place_steps[mask_reset_place] = 0
-            self.stage3_success |= self._consecutive_place_steps >= self._place_required
+        # Stage 3: charger stably placed in a drawer + left arm released, once stage 2 has
+        # latched. The drawer-closed requirement is deferred to get_task_success(). Place
+        # does not latch: a charger knocked out of the drawer afterwards is not a success.
+        left_grasping_charger, _ = self.robot.is_grasping()
+        place_now = self.stage2_success & self._charger_placed_in_drawer() & ~left_grasping_charger
+        self._consecutive_place_steps = torch.where(
+            place_now, self._consecutive_place_steps + 1, torch.zeros_like(self._consecutive_place_steps)
+        )
+        self.stage3_success = self._consecutive_place_steps >= self._place_required
 
         # Log stage transitions in yellow.
         changed = (
