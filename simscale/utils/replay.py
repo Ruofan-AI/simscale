@@ -8,6 +8,47 @@ from typing import Any
 import torch
 
 
+WARM_UP_STEPS = 40
+WARM_UP_ENV_ARG = "warm_up_steps"
+
+
+def warm_up_physics(env, steps=WARM_UP_STEPS, seed=None):
+    """Step the new scene once so its first episode behaves like every later one.
+
+    The first episode after scene creation does not reproduce: replaying an OpenArm pot
+    episode first in a process diverged at step 973, the same replay second matched
+    exactly, and an episode recorded first diverged from step 9 in every replay. A reset
+    alone does not help; ``steps`` held control steps between two resets do (Phase 6).
+    Run it before recording or replaying, with no recorder active. An open HDF5 recording
+    notes the warm-up in its ``env_args`` so that replay can repeat it.
+
+    Args:
+        env: The task environment.
+        steps: Control steps held between the two resets.
+        seed: Seed for the first reset. Its randomized object poses shape the physics state
+            the warm-up leaves behind, so an unseeded warm-up makes what follows irreproducible.
+    """
+    env.reset(warm_up=False, seed=seed)
+    with torch.no_grad():
+        for _ in range(steps):
+            env.step(env.robot.measured_action())
+    env.reset(warm_up=False)
+    handler = getattr(getattr(env, "recorder_manager", None), "_dataset_file_handler", None)
+    if handler is not None and handler._hdf5_file_stream is not None:
+        handler.add_env_args({WARM_UP_ENV_ARG: steps})
+
+
+def recorded_warm_up_steps(env_args: dict) -> int:
+    """The warm-up steps the recording session ran before its first episode.
+
+    Recordings that predate the ``env_args`` note: OpenArm sessions (Quest teleop) all warmed
+    up ``WARM_UP_STEPS``; YAM sessions (leader teleop, the published datasets) never did.
+    """
+    if WARM_UP_ENV_ARG in env_args:
+        return int(env_args[WARM_UP_ENV_ARG])
+    return WARM_UP_STEPS if env_args.get("robot") not in (None, "yam") else 0
+
+
 def disable_replay_hdf5_recording(env):
     """Leave LeRobot as the only recorder, including for Mimic environments.
 
