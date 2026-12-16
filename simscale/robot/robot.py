@@ -1,18 +1,21 @@
 """Runtime robot, arm, gripper, and finger models bound to a simulator scene.
 
-``Robot`` creates the arms listed in its ``RobotSpec``. Each arm has an end
-effector; the provided ``Gripper`` is a parallel-jaw example. ``BimanualRobot``
-specializes this structure for two arms. Subclasses can provide other end
-effectors through ``ARM_CLS`` and ``END_EFFECTOR_CLS``.
+``Robot`` creates one :class:`Arm` per manipulator in its ``RobotSpec``. An arm resolves
+its joints and bodies by name in its articulation (several arms may share one), and owns
+an end effector; the provided ``Gripper`` is a parallel-jaw example. ``BimanualRobot``
+specializes this structure for two arms. Subclasses can provide other end effectors
+through ``ARM_CLS`` and ``END_EFFECTOR_CLS``.
 
 Grasp detection checks contact force on each finger and can also require
-contact within the finger pad. Link names, sensor names, and pad geometry come
-from the robot specification.
+contact within the finger pad. Body names, sensor names, and pad geometry come
+from the manipulator table.
 """
 
 import torch
 
 from isaaclab.utils.math import quat_apply_inverse
+
+from .manipulator import resolve_indices
 
 
 def _filter_indices_for_target(filter_exprs, target_object: str) -> tuple[int, ...]:
@@ -46,25 +49,27 @@ class Finger:
     given target object.
     """
 
-    def __init__(self, scene, spec, arm_name: str, finger_key: str):
+    def __init__(self, scene, spec, manipulator, finger_key: str):
         """Bind a finger to its contact sensor.
 
         Args:
             scene (InteractiveScene): The live scene (holds the contact sensors and arms).
-            spec (RobotSpec): The robot's hardware spec (finger geometry, sensor naming).
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-            finger_key (str): Finger key (``"lf"``/``"rf"``) into ``spec.fingers``.
+            spec (RobotSpec): The robot's hardware spec (sensor naming).
+            manipulator (Manipulator): The finger's manipulator.
+            finger_key (str): Finger key (``"lf"``/``"rf"``) into ``manipulator.fingers``.
         """
-        finger_spec = spec.fingers[finger_key]
+        finger_spec = manipulator.finger(finger_key)
         self.scene = scene
-        self.arm_name = arm_name
+        self.arm_name = manipulator.name
+        self.articulation = manipulator.articulation
         self.finger_key = finger_key
-        self.link = finger_spec["link"]
-        self.sensor_name = spec.contact_sensor_name(arm_name, finger_key)
+        self.link = finger_spec.body
+        self.sensor_name = spec.contact_sensor_name(manipulator.name, finger_key)
         # Keypoints in the local finger-link frame: [tip, base1, base2]. The tip and the
         # base-corner midpoint define the finger's long axis, along which a contact's
-        # fractional position is measured (0.0 at tip, 1.0 at base).
-        self._keypoints = torch.tensor(finger_spec["keypoints"], dtype=torch.float32)
+        # fractional position is measured (0.0 at tip, 1.0 at base). Pad checks need them.
+        self._keypoints = (None if finger_spec.keypoints is None
+                           else torch.tensor(finger_spec.keypoints, dtype=torch.float32))
         try:
             self._sensor = scene[self.sensor_name]
         except KeyError:
@@ -111,6 +116,8 @@ class Finger:
         cached = self._axis_by_device.get(str(device))
         if cached is not None:
             return cached
+        if self._keypoints is None:
+            raise ValueError(f"Finger {self.link} has no pad keypoints; disable grasp.check_pad")
         keypoints = self._keypoints.to(device)
         tip = keypoints[0]
         axis = 0.5 * (keypoints[1] + keypoints[2]) - tip
@@ -214,7 +221,7 @@ class Finger:
             return torch.empty((len(env_ids), 0, 0), device=self.scene.device), indices
 
         world = positions[env_ids][:, :, indices, :]
-        arm = self.scene[self.arm_name]
+        arm = self.scene[self.articulation]
         body_idx = arm.data.body_names.index(self.link)
         pose = arm.data.body_link_pose_w.torch[env_ids, body_idx]
         rotation = pose[:, None, None, 3:].expand(*world.shape[:-1], 4)
@@ -302,7 +309,7 @@ class EndEffector:
 
     Concrete end-effectors (the parallel-jaw :class:`Gripper`, or a future dexterous hand)
     implement :meth:`is_grasping` and report :attr:`has_contact_sensors`. They are constructed
-    as ``EndEffector(scene, spec, arm_name, grasp_cfg, default_target)``.
+    as ``EndEffector(scene, spec, manipulator, grasp_cfg, default_target)``.
     """
 
     def is_grasping(self, target_object: str = None, env_ids=None, normal_force_thresh: float = None):
@@ -344,27 +351,29 @@ class Gripper(EndEffector):
     the target object is an argument, defaulting to the robot's ``default_target``.
     """
 
-    def __init__(self, scene, spec, arm_name: str, grasp_cfg: dict, default_target: str):
+    def __init__(self, scene, spec, manipulator, grasp_cfg: dict, default_target: str):
         """Build the gripper's fingers.
 
         Args:
             scene (InteractiveScene): The live scene.
             spec (RobotSpec): The robot's hardware spec.
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
+            manipulator (Manipulator): The gripper's manipulator.
             grasp_cfg (dict): ``{"normal_force_thresh", "check_pad", "pad_min_frac",
                 "pad_max_frac"}``.
             default_target (str): Scene-object name used when ``is_grasping`` is called without
                 an explicit target.
         """
+        arm_name = manipulator.name
         self.scene = scene
         self.arm_name = arm_name
+        self.articulation = manipulator.articulation
         self.default_target = default_target
         self._cfg = grasp_cfg
-        self.fingers = [Finger(scene, spec, arm_name, fkey) for fkey in spec.fingers]
-        # Grasp-assist geometry (robot facts from the spec): the link a grasped object welds
-        # to (wrist), and the finger link names. Consumed by simscale/utils/grasp.py so the
+        self.fingers = [Finger(scene, spec, manipulator, finger.key) for finger in manipulator.fingers]
+        # Grasp-assist geometry (robot facts from the table): the body a grasped object welds
+        # to, and the finger body names. Consumed by simscale/utils/grasp.py so the
         # assist stays robot/gripper-agnostic.
-        self.attach_link_name = spec.attach_link_name
+        self.attach_link_name = manipulator.attach_body
 
         equipped = [f for f in self.fingers if f.has_contact_sensor]
         assert len(equipped) in (0, len(self.fingers)), (
@@ -514,26 +523,59 @@ class Gripper(EndEffector):
 
 
 class Arm:
-    """One arm and its end-effector.
+    """One manipulator bound to its articulation, and its end-effector.
 
-    The end-effector type is :attr:`END_EFFECTOR_CLS` (default: the parallel-jaw
-    :class:`Gripper`); a robot with a different end-effector subclasses ``Arm`` and overrides it.
+    Joint and body indices are resolved by name once, from the articulation's PhysX
+    order, so callers never slice an articulation positionally. The end-effector type is
+    :attr:`END_EFFECTOR_CLS` (default: the parallel-jaw :class:`Gripper`).
     """
 
     END_EFFECTOR_CLS = Gripper
 
-    def __init__(self, scene, spec, arm_name: str, grasp_cfg: dict, default_target: str):
-        """Build the arm's end-effector.
+    def __init__(self, scene, spec, manipulator, grasp_cfg: dict, default_target: str):
+        """Resolve the manipulator's indices and build its end-effector.
 
         Args:
             scene (InteractiveScene): The live scene.
             spec (RobotSpec): The robot's hardware spec.
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
+            manipulator (Manipulator): This arm's entry in the manipulator table.
             grasp_cfg (dict): Grasp parameters (see :class:`Gripper`).
             default_target (str): Scene-object name used when ``is_grasping`` has no explicit target.
         """
-        self.name = arm_name
-        self.end_effector = self.END_EFFECTOR_CLS(scene, spec, arm_name, grasp_cfg, default_target)
+        self.name = manipulator.name
+        self.manipulator = manipulator
+        self.asset = scene[manipulator.articulation]
+        self.indices = resolve_indices(manipulator, self.asset.joint_names, self.asset.body_names)
+        self.arm_joint_ids = list(self.indices.arm_joint_ids)
+        self.gripper_joint_id = self.indices.gripper_joint_id
+        self.mirror_joint_ids = list(self.indices.mirror_joint_ids)
+        self.eef_body_id = self.indices.eef_body_id
+        self.end_effector = self.END_EFFECTOR_CLS(scene, spec, manipulator, grasp_cfg, default_target)
+
+    @property
+    def gripper(self):
+        """The manipulator's :class:`~simscale.robot.manipulator.GripperSpec`."""
+        return self.manipulator.gripper
+
+    def arm_joint_pos(self) -> torch.Tensor:
+        """Measured arm joint positions in table order, shape ``(num_envs, dof)``."""
+        return self.asset.data.joint_pos.torch[:, self.arm_joint_ids]
+
+    def gripper_pos(self) -> torch.Tensor:
+        """Measured gripper command-joint position, shape ``(num_envs,)``."""
+        return self.asset.data.joint_pos.torch[:, self.gripper_joint_id]
+
+    def eef_pose_w(self) -> torch.Tensor:
+        """World pose ``(x, y, z, qx, qy, qz, qw)`` of the end-effector body, ``(num_envs, 7)``."""
+        return self.asset.data.body_link_pose_w.torch[:, self.eef_body_id]
+
+    def set_mirror_targets(self, gripper_target: torch.Tensor) -> None:
+        """Copy a ``(num_envs,)`` gripper target onto the mirror joints."""
+        if self.mirror_joint_ids:
+            self.asset.actuators.target_command.set_position_index(
+                value=gripper_target[:, None].expand(-1, len(self.mirror_joint_ids)),
+                joint_ids=self.mirror_joint_ids,
+            )
 
     def is_grasping(self, target_object: str = None, env_ids: torch.Tensor = None,
                     normal_force_thresh: float = None) -> torch.Tensor:
@@ -583,9 +625,9 @@ def _grasp_cfg_from_spec(spec) -> dict:
 class Robot:
     """Runtime manipulation robot bound to a scene — a set of arms with grasp queries.
 
-    Generic over the number of arms (taken from ``spec.arm_names``) and the end-effector type
-    (each arm's :attr:`Arm.END_EFFECTOR_CLS`); the arm type is :attr:`ARM_CLS`.
-    :class:`BimanualRobot` specializes it to the two-arm case used by the tasks.
+    Generic over the number of arms (one per ``spec.manipulators`` entry) and the
+    end-effector type (each arm's :attr:`Arm.END_EFFECTOR_CLS`); the arm type is
+    :attr:`ARM_CLS`. :class:`BimanualRobot` specializes it to the two-arm case.
     """
 
     ARM_CLS = Arm
@@ -604,7 +646,8 @@ class Robot:
         self.spec = spec
         self.grasp_target = grasp_target
         grasp_cfg = _grasp_cfg_from_spec(spec)
-        self.arms = {name: self.ARM_CLS(scene, spec, name, grasp_cfg, grasp_target) for name in spec.arm_names}
+        self.layout = spec.action_layout
+        self.arms = {m.name: self.ARM_CLS(scene, spec, m, grasp_cfg, grasp_target) for m in spec.manipulators}
 
         equipped = sorted(name for name, arm in self.arms.items() if arm.end_effector.has_contact_sensors)
         if equipped:
@@ -635,3 +678,12 @@ class Robot:
         """
         return {name: arm.is_grasping(target_object, env_ids, normal_force_thresh)
                 for name, arm in self.arms.items()}
+
+    def measured_action(self) -> torch.Tensor:
+        """The action that holds every arm and gripper at its measured position, ``(num_envs, dim)``.
+
+        Its columns follow :attr:`layout`; the gripper column is the command joint's position.
+        """
+        like = next(iter(self.arms.values())).arm_joint_pos()
+        return self.layout.join({name: (arm.arm_joint_pos(), arm.gripper_pos())
+                                 for name, arm in self.arms.items()}, like=like)
