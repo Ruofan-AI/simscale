@@ -2,8 +2,8 @@
 
 ## Code and tests
 
-- Put imports at the top of the module. Never import inside a function or class.
-- If a module requires simulator startup, import it at module scope after startup. Protect that import with the simulator shutdown handler.
+- Keep imports at module scope, outside functions and classes.
+- Put imports at the top of the module, except when `docs/agents/isaac-sim.md` requires a later import.
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
 - Write an Isaac Lab config as a `configclass`, as the repo does. This is an exception to the immutable-record rule of `AGENTS.md`, because Isaac Lab and the repo change configs after they build them.
 - Write each test as a method of a `unittest.TestCase` subclass.

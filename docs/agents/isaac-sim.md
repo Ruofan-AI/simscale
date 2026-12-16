@@ -11,6 +11,9 @@
 - Run each process that uses Isaac Sim with the Python of the project environment. A scenario run is one example.
 - To check how an Isaac Sim, Isaac Lab, Kit, or OpenUSD API behaves, run code in that environment. These APIs change between releases.
 - Import no module from the `isaacsim/extsDeprecated` folder.
+- In scripts that start Isaac Sim, import `pxr` and modules that need a running simulator only after startup.
+- Put those imports in a module-level block that closes Isaac Sim even when an import fails. Check this scope during review. Ruff cannot verify shutdown.
+- When an import fails after startup, close Isaac Sim with a nonzero exit status.
 
 ## Isaac Sim checks
 
