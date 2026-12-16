@@ -21,12 +21,14 @@ actuators, which is the state replay reconstructs.
 import enum
 import json
 import os
-from dataclasses import dataclass, field
+import time
+from collections import deque
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
-from .packet import PACKET_SIZE, as_packet
+from .packet import PACKET_SIZE, as_packet, decode_packet
 
 
 class Phase(enum.Enum):
@@ -200,3 +202,132 @@ class ControllerLog:
             ]
             return ControllerLog(json.loads(str(data["meta"])), ticks)
 
+
+def actuator_state(env):
+    """Per calibrated arm: the endpoint stream's phase and how far its endpoint is from the joints."""
+    state = {}
+    for name in env.robot.spec.articulations:
+        asset = env.scene[name]
+        joint_pos = asset.data.joint_pos.torch[0].cpu().numpy()
+        for key, actuator in asset.actuators.items():
+            streams = getattr(actuator, "streams", None)
+            if not streams:
+                continue
+            stream = streams[0]
+            measured = joint_pos[np.asarray(actuator.joint_indices)][actuator._order]
+            state[f"{name}/{key}"] = {
+                "tick": int(stream.tick),
+                "tick_mod_decimation": int(stream.tick % stream.decimation),
+                "endpoint_minus_joints_max_abs": float(np.abs(stream.previous_endpoint - measured).max()),
+                "response_updates": int(stream.response.updates),
+            }
+    return state
+
+
+def fired_terminations(env):
+    """Names of the termination terms that fired on env 0's last step."""
+    manager = env.termination_manager
+    return [name for name in manager.active_terms if bool(manager.get_term(name)[0])]
+
+
+def run_session(env, wrapper, driver, source, *, log, output_dir, log_name, keyboard=None,
+                steps=0, save_failures=False, is_running=lambda: True):
+    """Run ticks until QUIT, the end of a replayed log, ``steps`` stepped ticks, or the app closes.
+
+    ``keyboard`` is a list the Kit keyboard callback appends commands to. Returns a summary.
+    """
+    import torch
+
+    output_dir = Path(output_dir)
+    log_path = output_dir / log_name
+    status_path = output_dir / "status.json"
+    session = TeleopSession(
+        wrapper, lambda: bool(env.get_task_success()[0]), save_failures=save_failures, on_reset=driver.reset
+    )
+    edges = ButtonEdges()
+    keyboard = keyboard if keyboard is not None else []
+    stepped_at, work_ms = deque(maxlen=120), deque(maxlen=120)
+    tracking = {"left": 0, "right": 0}
+    ticks = count = 0
+    last_status = 0.0
+    step_dt = float(env.step_dt)
+
+    def status():
+        hz = (len(stepped_at) - 1) / (stepped_at[-1] - stepped_at[0]) if len(stepped_at) > 1 else 0.0
+        return {
+            "phase": session.phase.value, "active": bool(tick.active), "ticks": ticks, "steps": count,
+            "control_hz": hz, "tick_work_ms_mean": float(np.mean(work_ms)) if work_ms else 0.0,
+            "tick_work_ms_max": float(np.max(work_ms)) if work_ms else 0.0,
+            "tracking_samples": dict(tracking), "episodes_saved": session.saved,
+            "episodes_discarded": session.discarded,
+        }
+
+    def write_status():
+        temporary = status_path.with_name("status.json.tmp")
+        temporary.write_text(json.dumps(status()) + "\n")
+        temporary.replace(status_path)
+
+    tick = SourceTick(None, False)
+    try:
+        while session.phase is not Phase.STOPPED and is_running():
+            started = time.monotonic()
+            tick = source.poll(env)
+            keys = tuple(keyboard)
+            keyboard.clear()
+            if not source.live:
+                keys = tuple(k for k in keys if k is Command.QUIT)
+            tick = replace(tick, commands=(*tick.commands, *keys))
+            log.append(tick)
+            ticks += 1
+            samples = decode_packet(tick.packet)
+            for side, sample in samples.items():
+                tracking[side] += int(sample.valid)
+            commands = [*edges.update(samples), *tick.commands]
+            if tick.headset_reset:
+                commands.append(Command.DISCARD)
+            for command in commands:
+                outcome = session.apply(command)
+                print(f"[quest] tick {ticks - 1} step {count}: {command.value} -> {outcome.value}", flush=True)
+                source.on_outcome(command, outcome, tick)
+                if outcome is Outcome.STARTED:
+                    print("[quest] actuator state at start_recording: "
+                          + json.dumps(actuator_state(env), sort_keys=True), flush=True)
+                if outcome is Outcome.SAVED:
+                    log.save(log_path)
+                if outcome is Outcome.NOT_SUCCESSFUL:
+                    print("[quest] task stages: " + json.dumps(env.get_current_task_info()["intermediate_success"]),
+                          flush=True)
+            if session.phase is Phase.STOPPED or (steps and count >= steps):
+                break
+            stepping = session.phase is Phase.RECORDING and tick.active
+            # no_grad, not inference_mode: tensors created here survive into later resets.
+            with torch.no_grad():
+                driver.update(samples, active=stepping)
+                if stepping:
+                    _, _, terminated, truncated, _ = wrapper.step(driver.actions)
+                    count += 1
+                    if bool(terminated.any() or truncated.any()):
+                        # A failure term (an object off the table) reset the env inside step.
+                        outcome = session.apply(Command.DISCARD)
+                        print(f"[quest] tick {ticks - 1} step {count}: task terminated by "
+                              f"{fired_terminations(env)} -> {outcome.value}", flush=True)
+                        source.on_outcome(Command.DISCARD, outcome, tick)
+                else:
+                    env.sim.render()
+            now = time.monotonic()
+            work_ms.append(1000.0 * (now - started))
+            if stepping:
+                stepped_at.append(now)
+            else:
+                stepped_at.clear()
+            if now - last_status > 1.0:
+                write_status()
+                last_status = now
+            time.sleep(max(0.0, step_dt - (time.monotonic() - started)))
+    except KeyboardInterrupt:
+        print("[quest] interrupted; discarding the episode in progress", flush=True)
+    finally:
+        session.apply(Command.QUIT)
+        log.save(log_path)
+        write_status()
+    return status()
