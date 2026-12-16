@@ -30,7 +30,8 @@ arms:
     prim_root: RightArm
 
 # Scene articulations, keyed by scene name. Poses are world frame, quaternion wxyz.
-# usd is relative to simscale/robot/yam/arm.
+# usd is relative to simscale/robot/yam/arm. controller overrides the shared gains below
+# for one arm; set it to null in a task profile to restore the shared gains.
 articulations:
   left_arm:
     usd: yam.usd

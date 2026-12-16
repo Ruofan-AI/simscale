@@ -1,13 +1,14 @@
-"""YAM robot specification, articulation configuration, and runtime class.
+"""YAM articulation configuration.
 
-Calibration and controller gains live in ``configs/robot/yam.yaml``. ``ROBOT``
-exposes its shared defaults; task overrides produce a separate ``RobotSpec``.
-``build_yam_articulation`` creates one arm configuration from that spec, including
-its controller gains and gravity setting. The YAM arm and workstation USDs live
-in this package's ``arm/`` and ``workstation/`` directories.
+Calibration and controller gains live in ``configs/robot/yam.yaml``.
+:func:`build_articulations` creates the two single-arm articulations from a (possibly
+task-overridden) spec, including their controller gains and gravity setting. The YAM arm
+and workstation USDs live in this package's ``arm/`` and ``workstation/`` directories.
 """
 
+import math
 import os
+from copy import deepcopy
 from pathlib import Path
 
 import isaaclab.sim as sim_utils
@@ -15,6 +16,7 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
+from simscale.configs.loader import deep_merge
 from simscale.objects.physics import existing_physics
 
 from ..bimanual_robot import BimanualRobot
@@ -27,6 +29,90 @@ YAM_STATION_ONLY_DIR = os.path.join(_YAM_PKG_DIR, "workstation")  # workstation-
 
 # Shared YAM calibration. Task factories may build a spec with task overrides.
 ROBOT = get_robot("yam")
+
+# Per-joint effort limits: DM4340 (j1-3) = 28 N m, DM4310 (j4-6) = 10 N m, fingers 100 N.
+_EFFORT = {"joint1": 28.0, "joint2": 28.0, "joint3": 28.0,
+           "joint4": 10.0, "joint5": 10.0, "joint6": 10.0,
+           "left_finger": 100.0, "right_finger": 100.0}
+
+
+def controller_gains(spec, articulation: str) -> dict:
+    """Resolved PD gains for one arm, keyed by joint (``yam_gripper`` for both fingers).
+
+    ``controller`` supplies shared defaults; ``articulations.<name>.controller`` overrides
+    individual fields for one arm. A null override restores the shared gains.
+    """
+    gains = deepcopy(spec.raw["controller"])
+    override = spec.raw["articulations"][articulation].get("controller") or {}
+    if not isinstance(override, dict):
+        raise ValueError(f"articulations.{articulation}.controller must be a joint-to-gains mapping")
+    unknown = set(override) - set(gains)
+    if unknown:
+        raise ValueError(f"Unknown controller joints for {articulation}: {sorted(unknown)}")
+    gains = deep_merge(gains, override)
+    for joint, values in gains.items():
+        if not isinstance(values, dict) or set(values) != {"stiffness", "damping"}:
+            raise ValueError(f"Controller {joint} must contain stiffness and damping")
+        for field, value in values.items():
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < 0):
+                raise ValueError(f"Controller {joint}.{field} must be finite and non-negative")
+    return gains
+
+
+def _arm_articulation(spec, name: str) -> ArticulationCfg:
+    """One YAM arm: implicit PD drives on its six joints and both fingers."""
+    (manipulator,) = spec.manipulators_of(name)
+    gains = controller_gains(spec, name)
+    joint_gains = {joint: gains[joint] for joint in manipulator.arm_joints}
+    joint_gains.update({joint: gains["yam_gripper"] for joint in manipulator.gripper.joints})
+
+    usd_path = Path(YAM_DIR, spec.raw["articulations"][name]["usd"])
+    if usd_path.parent != Path(YAM_DIR) or not usd_path.is_file():
+        raise FileNotFoundError(f"YAM articulation {name!r} has no robot asset: {usd_path}")
+
+    from .wrist_camera_appearance import spawn_yam_with_wrist_camera
+
+    joint_pos = dict(zip(manipulator.arm_joints, manipulator.home))
+    joint_pos.update({joint: manipulator.gripper.open for joint in manipulator.gripper.joints})
+    pose = spec.articulations[name]
+    w, x, y, z = pose.quaternion
+    return ArticulationCfg(
+        prim_path=f"{{ENV_REGEX_NS}}/{pose.prim_root}",
+        spawn=sim_utils.UsdFileCfg(
+            func=spawn_yam_with_wrist_camera,
+            usd_path=str(usd_path),
+            activate_contact_sensors=True,
+            rigid_props=existing_physics(
+                PhysxRigidBodyCfg(disable_gravity=spec.disable_gravity, max_depenetration_velocity=100.0)
+            ),
+            articulation_props=existing_physics(
+                PhysxArticulationCfg(
+                    enabled_self_collisions=False,
+                    solver_position_iteration_count=16,
+                    solver_velocity_iteration_count=1,
+                )
+            ),
+        ),
+        articulation_root_prim_path="/arm",
+        init_state=ArticulationCfg.InitialStateCfg(joint_pos=joint_pos, pos=pose.position, rot=(x, y, z, w)),
+        # Batch the arm and finger drives in one actuator group per arm.
+        actuators={
+            "yam_joints": ImplicitActuatorCfg(
+                joint_names_expr=list(joint_gains),
+                joint_effort_limit={joint: _EFFORT[joint] for joint in joint_gains},
+                joint_velocity_limit=100.0,
+                actuator_velocity_limit=100.0,
+                stiffness={joint: gain["stiffness"] for joint, gain in joint_gains.items()},
+                damping={joint: gain["damping"] for joint, gain in joint_gains.items()},
+            )
+        },
+    )
+
+
+def build_articulations(spec) -> dict:
+    """``{scene name: ArticulationCfg}`` for both YAM arms."""
+    return {name: _arm_articulation(spec, name) for name in spec.articulations}
 
 
 def build_yam_articulation(spec, side: str | None = None) -> ArticulationCfg:

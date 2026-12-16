@@ -11,7 +11,8 @@ from isaaclab_physx.sim.schemas import PhysxCollisionCfg
 from simscale.configs import get_task_config, resolve_workstation_usd_path
 from simscale.objects.physics import existing_physics
 from simscale.rendering import get_camera_settings
-from simscale.robot.yam import ROBOT, build_yam_articulation
+from simscale.robot.registry import build_articulations
+from simscale.robot.yam import ROBOT
 from simscale.utils.perception import intrinsics_to_matrix
 
 
@@ -63,7 +64,7 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
         self.build_from_spec(ROBOT)
 
     def build_from_spec(self, spec, *, renderer_cfg=None):
-        """(Re)build the two arms and the cameras from a :class:`RobotSpec`.
+        """Add the robot's articulations and cameras from a :class:`RobotSpec`.
 
         Everything scene-side that derives from robot calibration is read from ``spec``
         here — arm articulation (gains, gravity), arm base poses, and camera
@@ -75,18 +76,10 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
             renderer_cfg: Renderer configuration shared by the camera views.
                 Each sensor receives its own copy. Defaults to the session settings.
         """
-        left_arm_cfg = build_yam_articulation(spec, side="left")
-        left_arm_cfg.init_state.pos = spec.arm_position("left")
-        left_arm_cfg.init_state.rot = spec.arm_quaternion("left")
-        self.left_arm = left_arm_cfg.replace(prim_path="{ENV_REGEX_NS}/LeftArm")
-
-        right_arm_cfg = build_yam_articulation(spec, side="right")
-        right_arm_cfg.init_state.pos = spec.arm_position("right")
-        right_arm_cfg.init_state.rot = spec.arm_quaternion("right")
-        self.right_arm = right_arm_cfg.replace(prim_path="{ENV_REGEX_NS}/RightArm")
-
-        print(f"[INFO] Left arm: pos={spec.arm_position('left')}, quat={spec.arm_quaternion('left')}")
-        print(f"[INFO] Right arm: pos={spec.arm_position('right')}, quat={spec.arm_quaternion('right')}")
+        for name, articulation_cfg in build_articulations(spec).items():
+            setattr(self, name, articulation_cfg)
+            print(f"[INFO] {spec.name} articulation {name}: pos={articulation_cfg.init_state.pos}, "
+                  f"quat(xyzw)={articulation_cfg.init_state.rot}")
 
         # Camera intrinsics were calibrated at this (width, height); the pinhole spawn cfg
         # uses it to convert intrinsics to focal length/aperture, decoupled from render res.
