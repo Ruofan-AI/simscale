@@ -84,16 +84,24 @@ class ReplayProgram:
                     raise ValueError(f"{name}[{index}] is not a rigid transform: {pose}")
         if self.lengths.dtype.kind not in ("i", "u"):
             raise ValueError(f"lengths must have an integer dtype, found {self.lengths.dtype}")
-        bad = [int(length) for length in self.lengths if not 1 <= length <= steps]
-        if bad:
+        if bad := [int(length) for length in self.lengths if not 1 <= length <= steps]:
             raise ValueError(f"lengths {bad} are not from 1 to {steps}")
+
+    def sequence_actions(self, index: int) -> np.ndarray:
+        return self.actions[index, :self.lengths[index]].copy()
+
+    def assert_targets(self, arrays: dict[str, np.ndarray], arms: int, joints: int) -> None:
+        shapes = {f"joint_targets_{i}": (int(n), arms, joints) for i, n in enumerate(self.lengths)}
+        expected = shapes | {"physics_dt_s": (), "decimation": ()}
+        actual = {key: value.shape for key, value in arrays.items()}
+        if actual != expected:
+            raise CheckFailed(f"Joint targets: expected {expected}, found {actual}")
 
 
 def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
     keys = [field.name for field in fields(ReplayProgram)]
     with np.load(path) as data:
-        missing = sorted(set(keys) - set(data.files))
-        if missing:
+        if missing := sorted(set(keys) - set(data.files)):
             raise ValueError(f"{path} lacks the keys {missing}")
         return ReplayProgram(expected_width=expected_width, **{key: data[key] for key in keys})
 

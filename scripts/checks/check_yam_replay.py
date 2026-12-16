@@ -23,17 +23,17 @@ ASSETS = (("pot", str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000
           ("cooktop", str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")))
 
 
-def assert_replay_recording(path: Path, program: check_common.ReplayProgram) -> None:
-    assets = dict(ASSETS)
+def assert_replay_recording(folder: Path, program: check_common.ReplayProgram) -> None:
     root = {"root_pose": 7, "root_velocity": 6}
     joints = root | {"joint_position": 8, "joint_velocity": 8}
     states = {f"articulation/{arm}/{key}": size for arm in ARMS for key, size in joints.items()}
-    states.update({f"rigid_object/{name}/{key}": size for name in assets for key, size in root.items()})
+    states.update({f"rigid_object/{name}/{key}": size for name, _ in ASSETS for key, size in root.items()})
     widths = {f"{group}/{key}": size for group in ("initial_state", "states") for key, size in states.items()}
     for side in ("left", "right"):
         widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
-    check_common.assert_recording_metadata(path, assets, TASK)
-    check_common.assert_recording(path, program, widths)
+    check_common.assert_recording_metadata(folder / HDF5_NAME, dict(ASSETS), TASK)
+    check_common.assert_recording(folder / HDF5_NAME, program, widths)
+    program.assert_targets(check_common.read_arrays(folder / TARGETS_NAME), len(ARMS), joints["joint_position"])
 
 
 @contextmanager
@@ -57,7 +57,7 @@ def checked_output() -> Iterator[tuple[Path, check_common.ReplayProgram]]:
                 parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
             args.output_dir.mkdir(parents=True)
         else:
-            assert_replay_recording(check_common.GOLDEN_DIR / HDF5_NAME, program)
+            assert_replay_recording(check_common.GOLDEN_DIR, program)
         exit_code = 1
         app = launch_app(args)
         try:
@@ -97,13 +97,13 @@ def replay(output_dir: Path, program: check_common.ReplayProgram, create_task_en
             recorder.set_recording_assets(assets)
             env.reset(seed=0)
             outputs = {"physics_dt_s": np.float64(env.physics_dt), "decimation": np.int64(env.cfg.decimation)}
-            for sequence, length in enumerate(program.lengths):
+            for sequence in range(len(program.lengths)):
                 place_object(env, "pot", program.pot_pose[sequence])
                 place_object(env, "cooktop", program.cooktop_pose[sequence])
                 if not recorder.start_recording():
                     raise check_common.CheckFailed(f"Sequence {sequence}: recording did not start")
                 targets = []
-                for action in program.actions[sequence, :length]:
+                for action in program.sequence_actions(sequence):
                     recorder.step(torch.as_tensor(action[None], device=env.device))
                     targets.append([env.scene[arm].actuators.target_command.position.torch[0].cpu().numpy().copy()
                                     for arm in ARMS])
@@ -113,8 +113,8 @@ def replay(output_dir: Path, program: check_common.ReplayProgram, create_task_en
                 if len(np.unique(targets.reshape(len(targets), -1), axis=0)) < 2:
                     raise check_common.CheckFailed(f"Sequence {sequence}: the joint targets do not change")
                 outputs[f"joint_targets_{sequence}"] = targets
-        assert_replay_recording(output_dir / HDF5_NAME, program)
         np.savez(output_dir / TARGETS_NAME, **outputs)
+        assert_replay_recording(output_dir, program)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
 
 

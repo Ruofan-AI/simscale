@@ -158,7 +158,12 @@ class ReplayProgramTest(unittest.TestCase):
             return check_common.read_replay_program(path, expected_width)
 
     def test_valid_program_is_read(self):
-        np.testing.assert_array_equal(self.read().lengths, [5, 4, 1])
+        program = self.read()
+        np.testing.assert_array_equal(program.lengths, [5, 4, 1])
+        actions = program.sequence_actions(1)
+        self.assertEqual(actions.shape, (4, 14))
+        actions[:, 6] = 1
+        np.testing.assert_array_equal(program.actions, 0)
         self.assertEqual(self.read(7, actions=np.zeros((3, 5, 7))).actions.shape, (3, 5, 7))
 
     def test_poses_require_rigid_transforms(self):
@@ -199,55 +204,43 @@ class ReplayProgramTest(unittest.TestCase):
                 with self.subTest(case=(version, args, paths)), self.assertRaises(error) if error else nullcontext():
                     check_common.assert_recording_metadata(path, expected, "task")
 
-    def test_recording_requires_integer_sample_counts(self):
-        program = self.read()
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root, "replay.hdf5")
-            for key, expected in (("total", 10), ("num_samples", 4)):
-                for value in (None, 0, expected + 1, float(expected), [expected]):
-                    self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
-                    with h5py.File(path, "w") as file:
-                        data = file.create_group("data")
-                        data.attrs["total"] = 10
-                        for i, steps in enumerate((5, 4, 1)):
-                            demo = data.create_group(f"demo_{i}")
-                            demo.attrs["num_samples"] = steps
-                            for field in ("actions", "processed_actions"):
-                                demo[field] = np.zeros((steps, 14))
-                        group = data if key == "total" else data["demo_1"]
-                        del group.attrs[key]
-                        if value is not None:
-                            group.attrs[key] = value
-                    with self.subTest(key=key, value=value), self.assertRaisesRegex(check_common.CheckFailed, key):
-                        check_common.assert_recording(path, program, {})
-
     def test_recording_requires_all_steps_of_each_sequence(self):
         path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
         program = check_common.read_replay_program(path, 14)
         golden = check_common.GOLDEN_DIR / "yam_replay.hdf5"
         required = {"initial_state/articulation/left_arm/joint_velocity": 8, "states/rigid_object/pot/root_pose": 7,
                     "obs/right_gripper_state": 1}
-        with check_common.golden_files(write=False):
+        with check_common.golden_files(write=False), tempfile.TemporaryDirectory() as root:
+            targets = check_common.read_arrays(check_common.GOLDEN_DIR / "yam_replay_targets.npz")
+            program.assert_targets(targets, 2, 8)
+            for shape in ((370, 2, 8), (371, 1, 8), (371, 2, 7)):
+                with self.subTest(shape=shape), self.assertRaisesRegex(check_common.CheckFailed, "joint_targets_2"):
+                    program.assert_targets(targets | {"joint_targets_2": np.zeros(shape)}, 2, 8)
             check_common.assert_recording(golden, program, required)
             arrays = check_common.read_arrays(golden)
-        with tempfile.TemporaryDirectory() as root:
             path = Path(root, "replay.hdf5")
+            for group, key, expected in (("data", "total", 1219), ("data/demo_1", "num_samples", 411)):
+                for value in (None, 0, expected + 1, float(expected), [expected]):
+                    self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                    with h5py.File(golden, "r") as source, h5py.File(path, "w") as file:
+                        source.copy("data", file)
+                        del file[group].attrs[key]
+                        if value is not None:
+                            file[group].attrs[key] = value
+                    with self.subTest(key=key, value=value), self.assertRaisesRegex(check_common.CheckFailed, key):
+                        check_common.assert_recording(path, program, required)
             faults = [(f"data/demo_0/{key}", axis) for key in (*required, "actions", "processed_actions")
                       for axis in (None, 0, 1)]
             for key, axis in faults + [("data/demo_2", None), ("data/demo_3", None)]:
                 self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
-                with h5py.File(path, "w") as file:
-                    for name, values in arrays.items():
-                        if not name.startswith(key):
-                            file[name] = values
-                        elif axis is not None:
-                            file[name] = np.delete(values, -1, axis=axis)
+                with h5py.File(golden, "r") as source, h5py.File(path, "w") as file:
+                    source.copy("data", file)
                     if key == "data/demo_3":
                         file.copy("data/demo_0", key)
-                    file["data"].attrs["total"] = 1219
-                    for i, steps in enumerate((437, 411, 371)):
-                        if f"data/demo_{i}" in file:
-                            file[f"data/demo_{i}"].attrs["num_samples"] = steps
+                    else:
+                        del file[key]
+                        if axis is not None:
+                            file[key] = np.delete(arrays[key], -1, axis=axis)
                 with self.subTest(key=key, axis=axis), self.assertRaises(check_common.CheckFailed):
                     check_common.assert_recording(path, program, required)
 
