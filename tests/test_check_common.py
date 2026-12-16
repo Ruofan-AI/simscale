@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,9 +52,14 @@ class CompareArraysTest(unittest.TestCase):
 
 
 class LayerUnitsTest(unittest.TestCase):
-    def test_zero_meters_per_unit_is_rejected(self):
-        with self.assertRaises(ValueError):
-            check_common.LayerUnits(0.0, check_common.UpAxis.Z)
+    def test_importing_helpers_keeps_usd_and_torch_unloaded(self):
+        probe = "import sys\nfrom scripts.checks import check_common\nsys.exit('pxr' in sys.modules or 'torch' in sys.modules)"
+        subprocess.run([sys.executable, "-c", probe], check=True)
+
+    def test_invalid_meters_per_unit_is_rejected(self):
+        for scale in (0.0, -1.0, np.nan, np.inf):
+            with self.subTest(scale=scale), self.assertRaises(ValueError):
+                check_common.LayerUnits(scale, check_common.UpAxis.Z)
 
     def test_up_axis_x_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -73,10 +80,44 @@ class ReplayProgramTest(unittest.TestCase):
         np.testing.assert_array_equal(self.read().lengths, [5, 4, 1])
         self.assertEqual(self.read(7, actions=np.zeros((3, 5, 7))).actions.shape, (3, 5, 7))
 
+    def test_replay_requires_three_sequences(self):
+        for count in (0, 2, 4):
+            poses = np.zeros((count, 4, 4))
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                self.read(actions=np.zeros((count, 5, 14)), lengths=np.ones(count, dtype=int),
+                          pot_pose=poses, cooktop_pose=poses)
+
+    def test_recording_requires_all_steps_of_each_sequence(self):
+        path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
+        program = check_common.read_replay_program(path, 14)
+        golden = check_common.GOLDEN_DIR / "yam_replay.hdf5"
+        required = {"initial_state/articulation/left_arm/joint_velocity": 8, "states/rigid_object/pot/root_pose": 7,
+                    "obs/right_gripper_state": 1}
+        check_common.assert_recording(golden, program, required)
+        arrays = check_common.read_arrays(golden)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "replay.hdf5")
+            faults = [(f"data/demo_0/{key}", axis) for key in (*required, "actions", "processed_actions")
+                      for axis in (None, 0, 1)]
+            for key, axis in faults + [("data/demo_2", None), ("data/demo_3", None)]:
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                with h5py.File(path, "w") as file:
+                    for name, values in arrays.items():
+                        if not name.startswith(key):
+                            file[name] = values
+                        elif axis is not None:
+                            file[name] = np.delete(values, -1, axis=axis)
+                    if key == "data/demo_3":
+                        file.copy("data/demo_0", key)
+                with self.subTest(key=key, axis=axis), self.assertRaises(check_common.CheckFailed):
+                    check_common.assert_recording(path, program, required)
+
     def test_bad_values_are_rejected(self):
         with self.assertRaises(ValueError):
             self.read(0, actions=np.zeros((3, 5, 0)))
         for name, value in [("actions", None), ("actions", np.zeros((3, 5, 7))), ("lengths", np.array([5, 4])),
+                            ("actions", np.full((3, 5, 14), np.nan)), ("actions", np.zeros((3, 5, 14), complex)),
+                            ("pot_pose", np.full((3, 4, 4), np.inf)), ("cooktop_pose", np.full((3, 4, 4), np.nan)),
                             ("pot_pose", np.zeros((3, 4, 3))), ("cooktop_pose", np.zeros((2, 4, 4))),
                             ("lengths", np.array([5, 4, 1.5])),
                             ("lengths", np.array([5, 4, 1], dtype="timedelta64[s]")),

@@ -1,6 +1,10 @@
 import argparse
+import importlib.metadata
 import sys
 import tempfile
+import traceback
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import check_common
@@ -13,29 +17,40 @@ from simscale.envs.launcher import add_simulation_args, launch_app
 TASK = "PutPotOnCooktop-v0"
 HDF5_NAME = "yam_replay.hdf5"
 TARGETS_NAME = "yam_replay_targets.npz"
-OUTPUT_NAMES = [HDF5_NAME, TARGETS_NAME]
+OUTPUT_NAMES = (HDF5_NAME, TARGETS_NAME)
 PROGRAM = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
-ASSETS = {
-    "pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
-    "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000"),
-}
+ARMS = ("left_arm", "right_arm")
 
-parser = argparse.ArgumentParser(
-    description="Replay the three YAM pot sequences and compare targets, HDF5 datasets and timing with the golden files.")
-check_common.add_check_args(parser)
-add_simulation_args(parser)
-parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
-args = parser.parse_args()
-if args.repeat:
-    raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
-if args.write_golden:
-    check_common.assert_golden_code()
-if args.output_dir is not None:
-    args.output_dir.mkdir(parents=True)
-simulation_app = launch_app(args)
 
-from simscale.teleoperation.teleop_server import TeleopManagerWrapper
-from simscale.utils.task_creation import create_task_environment
+@contextmanager
+def checked_output() -> Iterator[Path]:
+    parser = argparse.ArgumentParser(description="Replay three YAM pot sequences and check targets, HDF5 and timing.")
+    check_common.add_check_args(parser)
+    add_simulation_args(parser)
+    parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
+    args = parser.parse_args()
+    if args.device != "cpu":
+        parser.error(f"YAM replay requires --device cpu, found {args.device}")
+    if args.repeat:
+        raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
+    if args.write_golden:
+        check_common.assert_golden_code()
+    if args.output_dir is not None:
+        args.output_dir.mkdir(parents=True)
+    exit_code = 1
+    app = launch_app(args)
+    try:
+        print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
+        print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
+        with tempfile.TemporaryDirectory() as temporary:
+            output = args.output_dir or Path(temporary)
+            yield output
+            exit_code = check_common.finish(args, OUTPUT_NAMES, output)
+    finally:
+        if sys.exception() is not None:
+            traceback.print_exc()
+            exit_code = 1
+        app.close(exit_code)
 
 
 def place_object(env, name: str, pose_m: np.ndarray) -> None:
@@ -45,52 +60,57 @@ def place_object(env, name: str, pose_m: np.ndarray) -> None:
     env.scene[name].write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), device=env.device))
 
 
-def replay(output_dir: Path, device: str) -> None:
-    env = create_task_environment(
-        task_name=TASK,
-        assets_instance_paths=ASSETS,
-        init_joint_pos_randomization=0.0,
-        mode="teleoperation",
-        device=device,
-        enable_gripper_grasp_clamp=True,
-        enable_grasp_ray_viz=False,
-    )
-    try:
+def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_geom) -> None:
+    program = check_common.read_replay_program(PROGRAM, expected_width=14)
+    assets = {
+        "pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
+        "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000"),
+    }
+    env = create_task_environment(task_name=TASK, assets_instance_paths=assets, init_joint_pos_randomization=0.0,
+                                  mode="teleoperation", device="cpu", enable_gripper_grasp_clamp=True,
+                                  enable_grasp_ray_viz=False)
+    with closing(env):
         env.cfg.env_name = TASK
-        check_common.assert_layer_units(env.sim.stage)
-        recorder = TeleopManagerWrapper(env, output_dir=str(output_dir), output_filename=Path(HDF5_NAME).stem,
-                                        demos_per_asset=3, flush_every_n_steps=100)
-        recorder.set_recording_assets(ASSETS)
-        env.reset(seed=0)
-        outputs = {"physics_dt_s": np.float64(env.physics_dt), "decimation": np.int64(env.cfg.decimation)}
-        program = check_common.read_replay_program(PROGRAM, expected_width=14)
-        for sequence, length in enumerate(program.lengths):
-            place_object(env, "pot", program.pot_pose[sequence])
-            place_object(env, "cooktop", program.cooktop_pose[sequence])
-            recorder.start_recording()
-            targets = []
-            for action in program.actions[sequence, :length]:
-                recorder.step(torch.as_tensor(action[None], device=env.device))
-                targets.append([env.scene[arm].actuators.target_command.position.torch[0].cpu().numpy().copy()
-                                for arm in ("left_arm", "right_arm")])
-            recorder.save_trajectory()
-            targets = np.asarray(targets)
-            if len(np.unique(targets.reshape(len(targets), -1), axis=0)) < 2:
-                raise check_common.CheckFailed(f"Sequence {sequence}: the joint targets do not change")
-            outputs[f"joint_targets_{sequence}"] = targets
-        recorder.close()
+        check_common.assert_layer_units(env.sim.stage, usd, usd_geom)
+        recorder = recorder_type(env, output_dir=str(output_dir), output_filename=Path(HDF5_NAME).stem,
+                                 demos_per_asset=len(program.lengths), flush_every_n_steps=100)
+        with closing(recorder):
+            recorder.set_recording_assets(assets)
+            env.reset(seed=0)
+            outputs = {"physics_dt_s": np.float64(env.physics_dt), "decimation": np.int64(env.cfg.decimation)}
+            for sequence, length in enumerate(program.lengths):
+                place_object(env, "pot", program.pot_pose[sequence])
+                place_object(env, "cooktop", program.cooktop_pose[sequence])
+                if not recorder.start_recording():
+                    raise check_common.CheckFailed(f"Sequence {sequence}: recording did not start")
+                targets = []
+                for action in program.actions[sequence, :length]:
+                    recorder.step(torch.as_tensor(action[None], device=env.device))
+                    targets.append([env.scene[arm].actuators.target_command.position.torch[0].cpu().numpy().copy()
+                                    for arm in ARMS])
+                if not recorder.save_trajectory():
+                    raise check_common.CheckFailed(f"Sequence {sequence}: recording was not saved")
+                targets = np.asarray(targets)
+                if len(np.unique(targets.reshape(len(targets), -1), axis=0)) < 2:
+                    raise check_common.CheckFailed(f"Sequence {sequence}: the joint targets do not change")
+                outputs[f"joint_targets_{sequence}"] = targets
+        root = {"root_pose": 7, "root_velocity": 6}
+        joints = root | {"joint_position": 8, "joint_velocity": 8}
+        states = {f"articulation/{arm}/{key}": size for arm in ARMS for key, size in joints.items()}
+        states.update({f"rigid_object/{name}/{key}": size for name in assets for key, size in root.items()})
+        widths = {f"{group}/{key}": size for group in ("initial_state", "states") for key, size in states.items()}
+        for side in ("left", "right"):
+            widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
+        check_common.assert_recording(output_dir / HDF5_NAME, program, widths)
         np.savez(output_dir / TARGETS_NAME, **outputs)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
-    finally:
-        env.close()
 
 
-exit_code = 1
-try:
-    check_common.print_platform()
-    with tempfile.TemporaryDirectory() as temporary:
-        output_dir = args.output_dir or Path(temporary)
-        replay(output_dir, args.device)
-        exit_code = check_common.finish(args, OUTPUT_NAMES, output_dir)
-finally:
-    check_common.close_app(simulation_app, exit_code)
+if __name__ == "__main__":
+    with checked_output() as output_dir:
+        from pxr import Usd, UsdGeom
+
+        from simscale.teleoperation.teleop_server import TeleopManagerWrapper
+        from simscale.utils.task_creation import create_task_environment
+
+        replay(output_dir, create_task_environment, TeleopManagerWrapper, Usd, UsdGeom)
