@@ -1,0 +1,196 @@
+import argparse
+import importlib.metadata
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import traceback
+from contextlib import closing, nullcontext
+from enum import Enum
+from pathlib import Path
+from unittest.mock import NonCallableMock, patch
+
+import check_common
+import h5py
+import numpy as np
+from check_yam_demos import CHECKS, Demo
+
+OUTPUT_NAMES = ("yam_mimic.npz",)
+
+
+class Operation(Enum):
+    ANNOTATE = "annotate"
+    GENERATE = "generate"
+    IK = "ik"
+
+
+def annotation_signals(path: Path) -> dict[str, np.ndarray]:
+    arrays = {}
+    with h5py.File(path, "r") as file:
+        if set(file["data"]) != {"demo_0", "demo_1", "demo_2"}:
+            raise check_common.CheckFailed(f"{path}: expected all three annotated episodes, found {list(file['data'])}")
+        for episode in file["data"].values():
+            signals = episode["obs/datagen_info/subtask_term_signals"]
+            steps = len(episode["actions"])
+            if not steps or not len(signals):
+                raise check_common.CheckFailed(f"{path}:{episode.name}: empty episode or signals")
+            for signal in signals.values():
+                if len(signal) != steps:
+                    raise check_common.CheckFailed(f"{signal.name}: expected {steps} steps, found {len(signal)}")
+                arrays[signal.name.lstrip("/")] = signal[()]
+    return arrays
+
+
+def generated_episode(path: Path) -> dict[str, np.ndarray]:
+    with h5py.File(path, "r") as file:
+        if set(file["data"]) != {"demo_0"}:
+            raise check_common.CheckFailed(f"{path}: expected only demo_0, found {list(file['data'])}")
+        episode = file["data/demo_0"]
+        steps = len(episode["actions"])
+        if not steps or not episode.attrs["success"]:
+            raise check_common.CheckFailed(f"{path}: expected a successful episode, found {dict(episode.attrs)}")
+        check_common.assert_integer_attribute(episode, "num_samples", steps)
+        for key, rows in (("initial_state", 1), ("states", steps)):
+            states = list(check_common.datasets(episode[key]))
+            if not states or any(len(dataset) != rows for dataset in states):
+                raise check_common.CheckFailed(f"{path}: invalid {key} lengths {[len(d) for d in states]}")
+        for key in ("actions", "processed_actions"):
+            if episode[key].shape != (steps, 14):
+                raise check_common.CheckFailed(f"{path}: unexpected {key} shape {episode[key].shape}")
+    return check_common.read_arrays(path)
+
+
+def run_mimic(args: argparse.Namespace, flags: list[str]) -> int:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        arrays = {}
+        for demo in Demo:
+            for operation in Operation:
+                if operation is Operation.IK and demo is not Demo.PutPotOnCooktop:
+                    continue
+                folder = root / demo.name / operation.value
+                command = [sys.executable, __file__, *flags, "--demo", demo.name,
+                           "--operation", operation.value, "--output-dir", str(folder)]
+                if code := subprocess.run(command).returncode:
+                    print(f"[CHECK] {demo.name} {operation.value} exited {code}")
+                    return code
+                if operation is Operation.ANNOTATE:
+                    values = annotation_signals(folder / "annotated.hdf5")
+                elif operation is Operation.GENERATE:
+                    values = generated_episode(folder / "mimic_state_generate.hdf5")
+                else:
+                    values = check_common.read_arrays(folder / "actions.npz")
+                arrays.update({f"{demo.name}/{operation.value}/{key}": value for key, value in values.items()})
+        output = args.output_dir or root
+        np.savez(output / OUTPUT_NAMES[0], **arrays)
+        print(f"[CHECK] {len(arrays)} Mimic arrays across {len(Demo)} YAM tasks")
+        with nullcontext() if args.output_dir else check_common.golden_files(write=False):
+            return check_common.finish_outputs(OUTPUT_NAMES, output, args)
+
+
+def check_ik(env, output_dir: Path) -> None:
+    env.reset(seed=0)
+    requests: list[ActionRequest] = []
+    scalar_rad_m = []
+    for env_id, offset_m in enumerate((0.005, -0.008)):
+        targets = {}
+        grippers_m = {}
+        for side, name in enumerate(("left_arm", "right_arm")):
+            pose = env.get_robot_eef_pose(name, [env_id])[0].clone()
+            pose[side, 3] += offset_m
+            targets[name] = pose
+            grippers_m[name] = pose.new_tensor([-0.01 * (2 * env_id + side + 1)])
+        requests.append(NonCallableMock(spec_set=list(ActionRequest.__annotations__), env_id=env_id,
+                                        target_eef_pose_dict=targets, gripper_action_dict=grippers_m,
+                                        action_noise_dict=None, error=None))
+        action = env.target_eef_pose_to_action(targets, grippers_m, env_id=env_id).clone()
+        if action.shape != (14,):
+            raise check_common.CheckFailed(f"Environment {env_id}: unexpected IK action shape {action.shape}")
+        scalar_rad_m.append(action.cpu().numpy())
+    batch_rad_m = env.target_eef_pose_to_action_batch(requests[::-1]).clone()
+    for request in requests:
+        if request.error is not None:
+            raise request.error
+    if batch_rad_m.shape != (2, 14):
+        raise check_common.CheckFailed(f"Unexpected batched IK shape {batch_rad_m.shape}")
+    np.savez(output_dir / "actions.npz", scalar=np.stack(scalar_rad_m), batch=batch_rad_m.cpu().numpy())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Check YAM Mimic annotations, generation and IK.")
+    check_common.add_check_args(parser)
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--demo", choices=Demo.__members__, help=argparse.SUPPRESS)
+    parser.add_argument("--operation", type=Operation, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    flags = ["--headless"] if args.headless else []
+    if (args.demo or args.operation) and not (args.demo and args.operation and args.output_dir):
+        parser.error("Workers require --demo, --operation and --output-dir")
+    if args.repeat:
+        raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
+    if args.write_golden:
+        with patch.dict(os.environ, PYTHONPATH=str(CHECKS)):
+            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
+    if args.output_dir is not None:
+        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
+        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
+            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
+        args.output_dir.mkdir(parents=True)
+    if args.demo is None:
+        raise SystemExit(run_mimic(args, flags))
+
+    demo = Demo[args.demo]
+    if args.operation is Operation.ANNOTATE:
+        script = check_common.REPO_ROOT / "scripts/mimic/annotate_demos.py"
+        source = demo.source / "teleop" / f"{demo.value}.hdf5"
+        options = ["--auto", "--output_file", str(args.output_dir / "annotated.hdf5")]
+    else:
+        script = check_common.REPO_ROOT / "scripts/mimic/generate_dataset.py"
+        source = demo.source / "annotated" / f"annotated_{demo.value}.hdf5"
+        options = ["--output_root", str(args.output_dir)]
+        if args.operation is Operation.GENERATE:
+            options += ["--generation_num_trials", "1", "--num_envs", "1", "--enable_gripper_clamp"]
+    argv = [
+        str(script), *flags, "--task", f"{demo.name}-Mimic-v0", "--input_file", str(source),
+        "--assets_root_path", str(demo.source / "objects"), "--device", "cpu", "--seed", "0",
+        "--camera_renderer", "isaac_rtx", "--deterministic", *options,
+    ]
+    spec = importlib.util.spec_from_file_location(script.stem, script)
+    module = importlib.util.module_from_spec(spec)
+    exit_code = 1
+    try:
+        with patch.object(sys, "argv", argv):
+            spec.loader.exec_module(module)
+            from pxr import Usd, UsdGeom
+            from simscale.envs.mimic.yam_mimic_env import ActionRequest
+
+            print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
+            print(f"[CHECK] GPU {module.torch.cuda.get_device_name(0)}")
+            create_env = module.create_task_environment
+
+            def checked_environment(**kwargs):
+                kwargs.setdefault("seed", module.args.seed)
+                env = create_env(disable_default_recorder=args.operation is not Operation.GENERATE, **kwargs)
+                if args.operation is Operation.GENERATE:
+                    env.cfg.datagen_config.max_num_failures = 11
+                check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
+                return env
+
+            if args.operation is Operation.IK:
+                assets = module.load_assets_instance_paths_from_dataset(module.args.input_file, module.args.assets_root_path)
+                with closing(checked_environment(task_name=module.args.task, assets_instance_paths=assets,
+                                                 mode="mimicgen", device=module.args.device, num_envs=2)) as env:
+                    check_ik(env, args.output_dir)
+            else:
+                with patch.object(module, "create_task_environment", checked_environment):
+                    count = module.main()
+                    if args.operation is Operation.ANNOTATE and count != 3:
+                        raise check_common.CheckFailed(f"{demo.name}: {script.name} returned {count}, expected 3")
+        exit_code = 0
+    finally:
+        if hasattr(module, "simulation_app"):
+            if sys.exception() is not None:
+                traceback.print_exc()
+            module.simulation_app.close(exit_code)
+    raise SystemExit(exit_code)
