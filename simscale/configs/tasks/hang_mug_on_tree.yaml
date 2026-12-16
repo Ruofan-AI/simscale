@@ -29,10 +29,7 @@ robot:
         joint5: {stiffness: 6.5, damping: 1.25}
         joint6: {stiffness: 10.0, damping: 1.75}
 
-# Thin handles use 120 Hz physics and sweep CCD on both objects.
-sim:
-  dt: 0.00833333333333
-  decimation: 4
+# Thin handles use sweep CCD on both objects (and YAM's 120 Hz physics).
 
 # ---- Objects ---------------------------------------------------------
 # Region size includes the object's footprint; orientation range is ± yaw.

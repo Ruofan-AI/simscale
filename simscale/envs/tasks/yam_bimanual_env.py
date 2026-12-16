@@ -34,8 +34,8 @@ from .yam_bimanual_env_cfg import YamBimanualEnvCfg
 def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
     """Stamp resolved YAML experiment knobs onto a task config in place.
 
-    Sets simulation/physics params (dt, decimation, render interval, PhysX iteration
-    counts), the sim device, episode length, per-object mass, material include/exclude,
+    Sets simulation/physics params (scene queries, PhysX iteration counts), the sim
+    device, episode length, per-object mass, material include/exclude,
     and workstation asset. Stashes grasp-detection params on the config for the
     robot's grasp detector.
     Camera resolution and num_envs are applied by the caller (they interact
@@ -46,14 +46,8 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
         cfg_yaml (dict): Resolved layered YAML config for the task and mode.
     """
     sim_yaml = cfg_yaml.get('sim', {})
-    if 'dt' in sim_yaml:
-        cfg.sim.dt = float(sim_yaml['dt'])
-    if 'render_interval' in sim_yaml:
-        cfg.sim.render_interval = int(sim_yaml['render_interval'])
     if 'enable_scene_query_support' in sim_yaml:
         cfg.sim.enable_scene_query_support = bool(sim_yaml['enable_scene_query_support'])
-    if 'decimation' in sim_yaml:
-        cfg.decimation = int(sim_yaml['decimation'])
     physx_yaml = sim_yaml.get('physx', {})
     if 'min_position_iteration_count' in physx_yaml:
         cfg.sim.physics.min_position_iteration_count = int(physx_yaml['min_position_iteration_count'])
@@ -111,9 +105,8 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
     if is_runtime_joint_grasp_assist(cfg.grasp_assist):
         cfg.scene.replicate_physics = False
 
-    # Arm controller PD gains, gravity, and other robot properties are built into the arm
-    # articulation from the (possibly task-overridden) RobotSpec via cfg.scene.build_from_spec()
-    # in make_task_env -- see the `robot:` handling there -- not from this resolved task config.
+    # Robot timing, drives, gravity and the other robot properties come from the (possibly
+    # task-overridden) RobotSpec via cfg.configure_robot() in make_task_env.
 
 
 def _resolve_num_envs(requested, cfg_yaml: dict, fallback):
@@ -241,8 +234,8 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     cfg._object_names = list((cfg_yaml.get('objects') or {}).keys())
     _apply_resolved_config(cfg, cfg_yaml)
 
-    # Resolve the task's robot once, then use the same spec for the scene, actions,
-    # contact sensors and the runtime robot.
+    # Resolve the task's robot once, then use the same spec for timing, the scene,
+    # actions, contact sensors and the runtime robot.
     robot_overrides = cfg_yaml.get('robot')
     robot_spec = (
         get_robot(ROBOT.name, overrides=robot_overrides)
