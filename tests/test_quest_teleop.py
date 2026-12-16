@@ -256,3 +256,71 @@ def pytest_approx(value):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class LimitedIkTest(unittest.TestCase):
+    """The driver's IK step: damped least squares, position first, holding joints at their bounds."""
+
+    def setUp(self):
+        generator = torch.Generator().manual_seed(0)
+        self.jacobian = torch.randn(1, 6, 7, generator=generator, dtype=torch.float64)
+        self.error = 0.05 * torch.randn(1, 6, generator=generator, dtype=torch.float64)
+        self.q = torch.zeros(1, 7, dtype=torch.float64)
+
+    def test_free_joints_reach_the_pose(self):
+        from simscale.teleoperation.quest.driver import limited_dls_step
+
+        wide = torch.full_like(self.q, 10.0)
+        step = limited_dls_step(self.jacobian, self.error, self.q, -wide, wide)
+        reached = (self.jacobian @ step[..., None])[..., 0]
+        self.assertLess(float((reached - self.error).norm()), 0.05 * float(self.error.norm()))
+
+    def test_position_comes_first_when_too_few_joints_are_free(self):
+        from simscale.teleoperation.quest.driver import limited_dls_step
+
+        # Four joints sit on both of their bounds, so three are left for a 6D error.
+        bound = torch.full_like(self.q, 10.0)
+        bound[0, 3:] = 0.0
+        step = limited_dls_step(self.jacobian, self.error, self.q, -bound, bound)
+        self.assertTrue(bool((step[0, 3:] == 0).all()))
+        reached = (self.jacobian @ step[..., None])[..., 0]
+        self.assertLess(float((reached - self.error)[0, :3].norm()), 0.05 * float(self.error[0, :3].norm()))
+
+    def test_a_joint_at_its_bound_is_held_and_the_others_serve_the_pose(self):
+        from simscale.teleoperation.quest.driver import limited_dls_step
+
+        wide = torch.full_like(self.q, 10.0)
+        free_step = limited_dls_step(self.jacobian, self.error, self.q, -wide, wide)
+        blocked = int(free_step.abs().argmax())
+        upper, lower = wide.clone(), -wide.clone()
+        (upper if free_step[0, blocked] > 0 else lower)[0, blocked] = 0.0  # the reference sits on its bound
+        step = limited_dls_step(self.jacobian, self.error, self.q, lower, upper)
+        self.assertEqual(float(step[0, blocked]), 0.0)
+        # Six free joints still reach a 6D error (up to the damping).
+        reached = (self.jacobian @ step[..., None])[..., 0]
+        self.assertLess(float((reached - self.error).norm()), 0.1 * float(self.error.norm()))
+
+    def test_a_large_step_toward_a_bound_is_not_held(self):
+        from simscale.teleoperation.quest.driver import limited_dls_step
+
+        # A step that would overshoot a bound still moves the joint; the driver's target clamp
+        # stops it at the bound, and from then on the joint is held.
+        wide = torch.full_like(self.q, 10.0)
+        free_step = limited_dls_step(self.jacobian, self.error, self.q, -wide, wide)
+        bound = 0.1 * free_step.abs()
+        step = limited_dls_step(self.jacobian, self.error, self.q, -bound, bound)
+        torch.testing.assert_close(step, free_step)
+
+    def test_a_joint_outside_its_bounds_may_move_back_in(self):
+        from simscale.teleoperation.quest.driver import limited_dls_step
+
+        wide = torch.full_like(self.q, 10.0)
+        free_step = limited_dls_step(self.jacobian, self.error, self.q, -wide, wide)
+        joint = int(free_step.abs().argmax())
+        sign = float(free_step[0, joint].sign())
+        lower, upper = -wide.clone(), wide.clone()
+        # The joint sits past the bound behind its step: moving along the step goes back inside.
+        (lower if sign > 0 else upper)[0, joint] = sign * 0.5
+        step = limited_dls_step(self.jacobian, self.error, self.q, lower, upper)
+        torch.testing.assert_close(step, free_step)
