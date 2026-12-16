@@ -46,7 +46,7 @@ class HangMugOnTreeSceneCfg(YamBimanualSceneCfg):
     reliable at runtime by the grasp-assist
     mechanism (see the ``grasp_assist:`` config), engaged when the left arm grasps the
     mug and released at handover. Outside that assist window, both grippers use the shared
-    robot-level baseline friction from ``configs/robot/yam.yaml``.
+    robot-level baseline friction from the robot config (``finger_friction``).
     """
 
     # Arms + cameras are built by the shared YamBimanualSceneCfg.__post_init__ (and

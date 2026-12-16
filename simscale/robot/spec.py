@@ -29,7 +29,7 @@ from .manipulator import (
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
-# A finger contact sensor's scene attribute is "<arm_name>_<finger_key>" + this suffix
+# A finger contact sensor's scene attribute is "<manipulator>_<finger_key>" + this suffix
 # (e.g. "left_arm_lf_contact"). The grasp detector keys off the same convention.
 _CONTACT_SENSOR_SUFFIX = "_contact"
 
@@ -108,114 +108,12 @@ class RobotSpec:
         )
         self.action_layout = ActionLayout(self.manipulators)
 
-    # ---- gripper -------------------------------------------------------
-    @property
-    def gripper(self) -> dict:
-        """Raw gripper block.
-
-        Returns:
-            dict: Finger open/closed joint positions (``left_finger_open_pos`` etc.).
-        """
-        return self.raw["gripper"]
-
-    @property
-    def finger_friction(self) -> float:
-        """Baseline static/dynamic friction for every finger on both arms."""
-        value = float(self.gripper["finger_friction"])
-        if value < 0.0:
-            raise ValueError(
-                f"{self.name} gripper finger_friction must be non-negative, got {value}"
-            )
-        return value
-
-    def finger_open(self, side: str) -> float:
-        """Open joint position of one finger.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            float: The finger's fully-open linear joint position in meters.
-        """
-        return self.raw["gripper"][f"{side}_finger_open_pos"]
-
-    def finger_closed(self, side: str) -> float:
-        """Closed joint position of one finger.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            float: The finger's fully-closed linear joint position in meters.
-        """
-        return self.raw["gripper"][f"{side}_finger_closed_pos"]
-
-    @property
-    def gripper_delta_per_step(self) -> float:
-        """Per-step gripper travel for continuous open/close control.
-
-        Returns:
-            float: One twentieth of the magnitude of the open joint position in meters, so a held button
-                fully opens the gripper over ~20 control steps.
-        """
-        return abs(self.finger_open("left")) / 20
-
-    # ---- arms ----------------------------------------------------------
-    @property
-    def arms(self) -> dict:
-        """Raw per-arm block.
-
-        Returns:
-            dict: Keyed ``"left"``/``"right"``; each has ``position``, ``quaternion``
-                (wxyz), and ``prim_root``.
-        """
-        return self.raw["arms"]
-
+    # ---- manipulators --------------------------------------------------
     @property
     def arm_names(self) -> list:
-        """Runtime arm names, in left-then-right order.
+        """Manipulator names in action order, e.g. ``["left_arm", "right_arm"]``."""
+        return [m.name for m in self.manipulators]
 
-        Returns:
-            list[str]: e.g. ``["left_arm", "right_arm"]`` — one per side in ``arms``.
-        """
-        return [f"{side}_arm" for side in self.raw["arms"]]
-
-    def arm_position(self, side: str) -> tuple:
-        """World base position of one arm.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            tuple[float, float, float]: ``(x, y, z)`` in meters, world frame.
-        """
-        return tuple(self.raw["arms"][side]["position"])
-
-    def arm_quaternion(self, side: str) -> tuple:
-        """World base orientation of one arm.
-
-        Args:
-            side (str): ``"left"`` or ``"right"``.
-
-        Returns:
-            tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
-        """
-        w, x, y, z = self.raw["arms"][side]["quaternion"]
-        return x, y, z, w
-
-    def arm_prim_root(self, arm_name: str) -> str:
-        """Scene prim-root name for an arm instance.
-
-        Args:
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-
-        Returns:
-            str: The prim under ``{ENV}/`` for that arm (e.g. ``"LeftArm"``), as placed
-                by :class:`~simscale.envs.yam_bimanual_scene.YamBimanualSceneCfg`.
-        """
-        return self.raw["arms"][arm_name.replace("_arm", "")]["prim_root"]
-
-    # ---- manipulators --------------------------------------------------
     def manipulator(self, name: str) -> Manipulator:
         """The manipulator called ``name`` (a key of ``manipulators:``)."""
         for m in self.manipulators:
@@ -313,101 +211,36 @@ class RobotSpec:
         """
         return tuple(self.raw["cameras"]["intrinsic_resolution"])
 
-    # ---- fingers / grasp geometry --------------------------------------
+    # ---- fingers / grasp -----------------------------------------------
     @property
-    def finger_keypoints(self) -> dict:
-        """Finger-pad keypoints per side.
-
-        Returns:
-            dict: ``{"lf": [tip, base1, base2], "rf": [...]}``; each keypoint is a
-                3-list in the finger-link frame, after applying the selected
-                gripper model's geometry override.
-        """
-        return {
-            finger_key: finger["keypoints"]
-            for finger_key, finger in self.fingers.items()
-        }
-
-    @property
-    def fingers(self) -> dict:
-        """Per-finger contact topology and pad geometry.
-
-        Returns:
-            dict: ``{finger_key: {"path", "link", "keypoints"}}`` keyed by finger key
-                (``"lf"``/``"rf"``). ``path`` is the finger link's prim subpath within an
-                arm articulation, ``link`` its last segment (the link name), and
-                ``keypoints`` the ``[tip, base1, base2]`` pad points (3-lists) in the
-                finger-link frame.
-        """
-        return {
-            key: {
-                "path": v["path"],
-                "link": v["path"].split("/")[-1],
-                "sensor_path": v["path"],
-                "keypoints": [
-                    list(point)
-                    for point in v["keypoints"]
-                ],
-            }
-            for key, v in self.raw["fingers"].items()
-        }
-
-    @property
-    def attach_link(self) -> str:
-        """Arm-relative prim subpath of the end-effector link a grasped object welds to.
-
-        Used by the fixed_joint grasp assist as the joint's arm-side body (the wrist link,
-        e.g. ``"arm/link_6"``). A robot property, read from ``gripper.attach_link``.
-        """
-        return self.raw["gripper"]["attach_link"]
-
-    @property
-    def attach_link_name(self) -> str:
-        """Last path segment of :attr:`attach_link` (the link name, e.g. ``"link_6"``)."""
-        return self.attach_link.split("/")[-1]
+    def finger_friction(self) -> float | None:
+        """Static and dynamic friction applied to every finger body, or None to keep the USD's."""
+        value = self.raw.get("finger_friction")
+        if value is None:
+            return None
+        value = float(value)
+        if value < 0.0:
+            raise ValueError(f"{self.name} finger_friction must be non-negative, got {value}")
+        return value
 
     def contact_sensor_name(self, arm_name: str, finger_key: str) -> str:
-        """Scene attribute name for one finger's contact sensor.
-
-        Args:
-            arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-            finger_key (str): Finger key (``"lf"``/``"rf"``).
-
-        Returns:
-            str: Scene attribute / sensor key, e.g. ``"left_arm_lf_contact"``.
-        """
+        """Scene attribute of one finger's contact sensor, e.g. ``"left_arm_lf_contact"``."""
         return f"{arm_name}_{finger_key}{_CONTACT_SENSOR_SUFFIX}"
 
     def contact_sensor_topology(self) -> dict:
-        """Finger contact-sensor layout for every arm.
-
-        Combines the arm prim roots with the finger topology. Consumed by the contact-sensor
-        setup (``envs/tasks/yam_bimanual_env_cfg.py``) and the grasp detector (``utils/grasp.py``).
-
-        Returns:
-            dict: ``{arm_name: [(sensor_name, prim_subpath), ...]}`` where ``sensor_name``
-                is :meth:`contact_sensor_name` and ``prim_subpath`` is
-                ``"<prim_root>/<finger_path>"`` (e.g. ``"LeftArm/arm/left_finger"``).
-        """
-        fingers = self.fingers
+        """``{manipulator: [(sensor_name, "<prim_root>/<finger path>"), ...]}`` for every finger."""
         return {
-            arm_name: [
-                (self.contact_sensor_name(arm_name, fkey),
-                 f"{self.arm_prim_root(arm_name)}/{finger['sensor_path']}")
-                for fkey, finger in fingers.items()
+            m.name: [
+                (self.contact_sensor_name(m.name, finger.key),
+                 f"{self.articulations[m.articulation].prim_root}/{finger.path}")
+                for finger in m.fingers
             ]
-            for arm_name in self.arm_names
+            for m in self.manipulators
         }
 
-    # ---- grasp detection -----------------------------------------------
     @property
     def grasp_detection(self) -> dict:
-        """Grasp-detection thresholds (a gripper property).
-
-        Returns:
-            dict: ``{normal_force_thresh, check_pad, pad_min_frac, pad_max_frac}`` (any
-                missing key falls back to the detector default).
-        """
+        """Grasp-detection thresholds; a missing key falls back to the detector default."""
         return self.raw.get("grasp", {})
 
     # ---- controller ----------------------------------------------------
