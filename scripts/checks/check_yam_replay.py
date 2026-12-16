@@ -15,16 +15,17 @@ import torch
 from simscale.envs.launcher import add_simulation_args, launch_app
 
 TASK = "PutPotOnCooktop-v0"
-HDF5_NAME = "yam_replay.hdf5"
-TARGETS_NAME = "yam_replay_targets.npz"
-OUTPUT_NAMES = (HDF5_NAME, TARGETS_NAME)
+OUTPUT_NAMES = ("yam_replay.hdf5", "yam_replay_targets.npz")
+HDF5_NAME, TARGETS_NAME = OUTPUT_NAMES
 PROGRAM = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
 ARMS = ("left_arm", "right_arm")
+ASSETS = (("pot", str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000")),
+          ("cooktop", str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")))
 
 
 @contextmanager
 def checked_output() -> Iterator[Path]:
-    parser = argparse.ArgumentParser(description="Replay three YAM pot sequences and check targets, HDF5 and timing.")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Check three YAM pot replays against the baseline.")
     check_common.add_check_args(parser)
     add_simulation_args(parser)
     parser.set_defaults(device="cpu", camera_renderer="isaac_rtx")
@@ -35,8 +36,10 @@ def checked_output() -> Iterator[Path]:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
         check_common.assert_golden_code()
-    if args.output_dir is not None:
+    elif args.output_dir is not None:
         args.output_dir.mkdir(parents=True)
+    else:
+        check_common.assert_recording_assets(check_common.GOLDEN_DIR / HDF5_NAME, dict(ASSETS))
     exit_code = 1
     app = launch_app(args)
     try:
@@ -62,10 +65,7 @@ def place_object(env, name: str, pose_m: np.ndarray) -> None:
 
 def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_geom) -> None:
     program = check_common.read_replay_program(PROGRAM, expected_width=14)
-    assets = {
-        "pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
-        "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000"),
-    }
+    assets = dict(ASSETS)
     env = create_task_environment(task_name=TASK, assets_instance_paths=assets, init_joint_pos_randomization=0.0,
                                   mode="teleoperation", device="cpu", enable_gripper_grasp_clamp=True,
                                   enable_grasp_ray_viz=False)
@@ -102,6 +102,7 @@ def replay(output_dir: Path, create_task_environment, recorder_type, usd, usd_ge
         for side in ("left", "right"):
             widths[f"obs/{side}_arm_joint_pos"], widths[f"obs/{side}_gripper_state"] = 6, 1
         check_common.assert_recording(output_dir / HDF5_NAME, program, widths)
+        check_common.assert_recording_assets(output_dir / HDF5_NAME, assets)
         np.savez(output_dir / TARGETS_NAME, **outputs)
         print(f"[CHECK] physics dt {env.physics_dt!r} s, decimation {env.cfg.decimation}")
 

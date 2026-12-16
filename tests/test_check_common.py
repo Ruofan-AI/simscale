@@ -2,42 +2,32 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 
 import h5py
 import numpy as np
 
-from scripts.checks import check_common, run_yam_baseline
+from scripts.checks import check_common
 
 
 class CompareArraysTest(unittest.TestCase):
-    def assert_one_difference(self, first: dict, second: dict, key: str) -> None:
-        found = check_common.compare_arrays("file", first, second)
-        self.assertEqual(len(found), 1, found)
-        self.assertIn(key, found[0])
-
     def test_equal_inputs_give_no_difference(self):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
-        copy = {key: value.copy() for key, value in arrays.items()}
-        self.assertEqual(check_common.compare_arrays("file", arrays, copy), [])
+        self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
-    def test_one_ulp_change_is_reported(self):
-        value = np.ones(3, dtype=np.float32)
-        changed = value.copy()
-        changed[1] = np.nextafter(changed[1], np.float32(2))
-        self.assert_one_difference({"a": value}, {"a": changed}, "a")
-
-    def test_negative_zero_is_reported(self):
-        self.assert_one_difference({"a": np.array([0.0])}, {"a": np.array([-0.0])}, "a")
-
-    def test_missing_key_is_reported(self):
-        self.assert_one_difference({"a": np.zeros(1), "b": np.zeros(1)}, {"a": np.zeros(1)}, "b")
-
-    def test_dtype_change_is_reported(self):
-        self.assert_one_difference({"a": np.zeros(2, np.float32)}, {"a": np.zeros(2, np.float64)}, "a")
-
-    def test_shape_change_is_reported(self):
-        self.assert_one_difference({"a": np.zeros((2, 3))}, {"a": np.zeros((3, 2))}, "a")
+    def test_each_array_difference_is_reported(self):
+        values = np.arange(6, dtype=np.float32).reshape(2, 3)
+        one_ulp, negative_zero = values.copy(), values.copy()
+        one_ulp[0, 1] = np.nextafter(values[0, 1], np.float32(2))
+        negative_zero[0, 0] = -0.0
+        for name, other in (("missing", None), ("ulp", one_ulp), ("sign", negative_zero),
+                            ("dtype", values.astype(np.float64)), ("shape", values.reshape(3, 2))):
+            with self.subTest(name=name):
+                changed = {} if other is None else {"joint_targets": other}
+                found = check_common.compare_arrays("file", {"a": values, "joint_targets": values}, {"a": values, **changed})
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("joint_targets", found[0])
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
@@ -87,6 +77,21 @@ class ReplayProgramTest(unittest.TestCase):
                 self.read(actions=np.zeros((count, 5, 14)), lengths=np.ones(count, dtype=int),
                           pot_pose=poses, cooktop_pose=poses)
 
+    def test_recording_requires_matching_assets(self):
+        expected = {"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/model")}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "replay.hdf5")
+            for value, error in (('{"pot":"Pot_eval/model"}', None), (None, KeyError),
+                                 ("invalid", ValueError), ("{}", check_common.CheckFailed),
+                                 ('{"pot":"Pot_eval/other"}', check_common.CheckFailed)):
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                with h5py.File(path, "w") as file:
+                    data = file.create_group("data")
+                    if value is not None:
+                        data.attrs["ASSETS_INSTANCE_PATHS"] = value
+                with self.subTest(value=value), self.assertRaises(error) if error else nullcontext():
+                    check_common.assert_recording_assets(path, expected)
+
     def test_recording_requires_all_steps_of_each_sequence(self):
         path = check_common.REPO_ROOT / "simscale/evaluation/programs/data/pot_000000.npz"
         program = check_common.read_replay_program(path, 14)
@@ -127,27 +132,49 @@ class ReplayProgramTest(unittest.TestCase):
 
 
 class BaselineCommandsTest(unittest.TestCase):
-    def commands(self, only=None, repeat=False, has_t11_test=True) -> dict[str, list[str]]:
-        return run_yam_baseline.baseline_commands(run_yam_baseline.CHECKS, only, repeat, has_t11_test)
+    def test_replay_rejects_abbreviated_repeat_before_launch(self):
+        result = subprocess.run([sys.executable, "scripts/checks/check_yam_replay.py", "--rep", "--device", "cuda:0"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unrecognized arguments: --rep", result.stderr)
 
-    def test_each_check_except_viewports_runs_headless(self):
-        for name, command in self.commands(has_t11_test=False).items():
-            with self.subTest(name=name):
-                self.assertEqual("--headless" in command, name != "check_yam_viewports.py")
+    def test_runner_selection(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = Path(root, "scripts/checks/run_yam_baseline.py")
 
-    def test_repeat_is_passed_only_when_asked(self):
-        self.assertIn("--repeat", self.commands(repeat=True)["check_yam_replay.py"])
-        self.assertNotIn("--repeat", self.commands()["check_yam_replay.py"])
+            def write(path, text):
+                self.assertTrue(path.parent.resolve().is_relative_to(Path(root).resolve()))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                path.write_text(text)
 
-    def test_t11_test_runs_only_when_it_exists_and_only_is_not_given(self):
-        t11 = "test_no_fixed_robot_names.py"
-        self.assertIn(t11, self.commands())
-        self.assertNotIn(t11, self.commands(has_t11_test=False))
-        self.assertEqual(list(self.commands(only=["check_yam_replay.py"])), ["check_yam_replay.py"])
+            def run(*args):
+                return subprocess.run([sys.executable, runner, *args], text=True, capture_output=True)
 
-    def test_unknown_only_name_is_rejected(self):
-        with self.assertRaises(ValueError):
-            self.commands(only=["check_yam_nothing.py"])
+            def launches(*args):
+                result = run(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [line for line in result.stdout.splitlines() if not line.startswith("[BASELINE]")]
+
+            write(runner, Path("scripts/checks/run_yam_baseline.py").read_text())
+            self.assertEqual(run().returncode, 2)
+            checks = "replay lerobot demos mimic sysid viewports teleop policy overlays benchmark".split()
+            replay, view = "check_yam_replay.py", "check_yam_viewports.py"
+            for name in checks:
+                write(runner.with_name(f"check_yam_{name}.py"), f"import sys\nprint('{name}', *sys.argv[1:])\n")
+            for args in (("--on", replay), ("--rep",), ("--only", f"{replay},missing.py"),
+                         ("--only", "missing.py", "--only", replay)):
+                bad = run(*args)
+                self.assertEqual((bad.returncode, bad.stdout), (2, ""), args)
+                self.assertIn("missing.py" if args[0] == "--only" else args[0], bad.stderr)
+            expected = [name if name == "viewports" else f"{name} --headless" for name in checks]
+            self.assertEqual(launches(), expected)
+            write(Path(root, "tests/test_no_fixed_robot_names.py"),
+                  "import unittest\nclass Discovery(unittest.TestCase):\n    def test_run(self):\n        print('T11')\n")
+            self.assertEqual(launches(), expected + ["T11"])
+            self.assertEqual(launches("--only", replay), ["replay --headless"])
+            for args in (("--only", replay, "--only", view), ("--only", f"{replay},{view}")):
+                self.assertEqual(launches(*args, "--repeat"), ["replay --headless --repeat", "viewports --repeat"])
 
 
 if __name__ == "__main__":

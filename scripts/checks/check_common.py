@@ -11,6 +11,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from simscale.datasets.metadata import read_asset_paths
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
 GOLDEN_CODE_COMMIT = "2daf695"
@@ -79,6 +81,12 @@ def read_replay_program(path: Path, expected_width: int) -> ReplayProgram:
         if missing:
             raise ValueError(f"{path} lacks the keys {missing}")
         return ReplayProgram(expected_width=expected_width, **{key: data[key] for key in keys})
+
+
+def assert_recording_assets(path: Path, expected: dict[str, str]) -> None:
+    found = read_asset_paths(path, REPO_ROOT / "objects")
+    if found != expected:
+        raise CheckFailed(f"{path}: expected assets {expected}, found {found}")
 
 
 def assert_recording(path: Path, program: ReplayProgram, widths: dict[str, int]) -> None:
