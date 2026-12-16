@@ -440,7 +440,7 @@ def main():
         if args.batch_size <= 1 or not args.state_render_only or args.replay_mode != "state":
             raise ValueError("--resume requires batched state-render-only replay")
         recorder = task_env.lerobot_recorder
-        validate_replay_prefix(Path(args.output_root), dataset_file_handler, episode_names,
+        validate_replay_prefix(task_env.robot.spec, Path(args.output_root), dataset_file_handler, episode_names,
                               episode_ids_to_replay, recorder.episode_count,
                               args.discard_first_n_frames, args.discard_last_n_frames, args.max_steps)
         # Complete pending encodes from durable PNGs before rendering new episodes.
@@ -491,7 +491,7 @@ def main():
                 args.diagnostics_dir.mkdir(parents=True, exist_ok=True)
                 trace_stream = (args.diagnostics_dir / f"episode_{episode_id:06d}.jsonl").open("w")
             step_count = 0
-            timeline = ReplayTimeline(episode_data)
+            timeline = ReplayTimeline(episode_data, task_env.robot)
             for pre_action_state, next_action in timeline.steps(args.replay_mode):
                 if not simulation_app.is_running():
                     break
@@ -526,7 +526,7 @@ def main():
                     # freshly rendered observation paired with its source action directly;
                     # executing the action here would recreate runtime grasp joints and
                     # could reinitialize wrist-camera render products.
-                    frame = recorded_observations(task_env.obs_buf, [episode_data], [0], step_count)
+                    frame = recorded_observations(task_env.robot.spec, task_env.obs_buf, [episode_data], [0], step_count)
                     task_env.lerobot_recorder.record_frame(frame, next_action)
                     obs_dict = task_env.obs_buf
                     terminated = torch.zeros(1, dtype=torch.bool, device=task_env.device)
@@ -538,14 +538,16 @@ def main():
                     actual_state = task_env.scene.get_state(is_relative=False)
                     expected_state = timeline.after_action(step_count) or {}
                     arm_joint_abs_errors = {}
-                    for arm_name in ("left_arm", "right_arm"):
-                        if (arm_name not in actual_state.get("articulation", {})
-                                or arm_name not in expected_state.get("articulation", {})):
+                    for arm in task_env.robot.arms.values():
+                        articulation = arm.manipulator.articulation
+                        if (articulation not in actual_state.get("articulation", {})
+                                or articulation not in expected_state.get("articulation", {})):
                             continue
-                        actual_joint = actual_state["articulation"][arm_name]["joint_position"]
-                        expected_joint = expected_state["articulation"][arm_name]["joint_position"]
-                        arm_joint_abs_errors[arm_name] = (
-                            (actual_joint[0, :6] - expected_joint[0, :6]).abs().cpu().tolist()
+                        actual_joint = actual_state["articulation"][articulation]["joint_position"]
+                        expected_joint = expected_state["articulation"][articulation]["joint_position"]
+                        arm_joint_abs_errors[arm.name] = (
+                            (actual_joint[0, arm.arm_joint_ids] - expected_joint[0, arm.arm_joint_ids])
+                            .abs().cpu().tolist()
                         )
                     trace_stream.write(json.dumps({
                         "frame": step_count,
