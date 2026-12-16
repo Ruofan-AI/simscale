@@ -13,9 +13,16 @@ difference tilts it and rotates a handle inside its jaws, so each TCP target car
 integral correction that drives the measured TCP onto the target (frozen while the
 fingers close or open).
 
-The episode runner and the evaluation program that drive a :class:`Plan` follow.
+Episodes go through ``TeleopManagerWrapper``, the recorder ``launch_follower.py`` uses.
+Successful episodes are saved to ``<output_dir>/<output_name>.hdf5``; failed ones are
+discarded and reported with their cause.
+
+    OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/openarm/scripted_pot_episode.py --headless \
+        --episodes 5 --output_dir /tmp/pot --output_name openarm_pot --report report.json
 """
 
+import argparse
+import json
 import math
 import sys
 from collections import deque
@@ -25,6 +32,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from simscale.envs.launcher import add_simulation_args, launch_app
 
 ASSETS = Path(__file__).resolve().parents[2] / "objects"
 TASK = "PutPotOnCooktop-v0"
@@ -263,3 +272,230 @@ class Plan:
             placed[name], RETREAT_BACK * smooth(s), RETREAT_UP * smooth(s))) for name in self.names})
         yield from segment("hold", 1.5, lambda s: {})
 
+
+def arm_target(plan, name, command, servo, q_prev):
+    """One arm's joint target for one step: ``(q, ik_err, commanded TCP pose or None)``.
+
+    A joint command passes through; a pose command is servo-corrected and tracked by IK from
+    ``q_prev``, the previous step's target.
+    """
+    if command.joints is not None:
+        servo.history.clear()
+        return command.joints, 0.0, None
+    commanded = servo.command(command.pose)
+    q, ik_err, _ = plan.ik[name].track(commanded, q_prev)
+    return q, ik_err, commanded
+
+
+def run_episode(env, wrapper, plan, record):
+    """Drive one episode through the recorder wrapper. Returns the per-step trace."""
+    import torch
+
+    from probe_scene import ENV, contact_report, pot_pose
+    from pot_grasps import pose_matrix
+
+    spec, layout = env.robot.spec, env.robot.layout
+    q_prev = {name: env.robot.arm(name).arm_joint_pos()[0].cpu().numpy().astype(float) for name in plan.names}
+    servos = {name: Servo() for name in plan.names}
+    commanded = {}
+
+    def tcp(name):
+        pose = env.robot.arm(name).eef_pose_w()[0].cpu().numpy()
+        return pose_matrix(pose[:3], pose[3:7])
+
+    trace = {"phase": [], "pot_pos": [], "pot_tilt": [], "stage1": [], "stage2": [], "contacts": [],
+             **{f"{n}_{k}": [] for n in plan.names for k in ("grasping", "slip", "tcp_err", "ik_err")}}
+    closed = {name: False for name in plan.names}  # gripper has closed on the pot at least once
+    if record:
+        wrapper.start_recording()
+    for phase, step in plan.commands():
+        if phase == "begin_carry":
+            measured = {name: tcp(name) for name in plan.names}
+            plan.begin_carry(pot_pose(env), measured)
+            for name in plan.names:
+                servos[name].rebase(measured[name], commanded[name])
+            continue
+        action = torch.zeros((1, layout.dim))
+        for name, command in step.items():
+            closed[name] |= command.closure > APPROACH_CLOSURE  # this arm's close phase has begun
+            q, ik_err, pose = arm_target(plan, name, command, servos[name], q_prev[name])
+            if pose is not None:
+                commanded[name] = pose
+            q_prev[name] = q
+            action[0, layout.arm_slice(name)] = torch.as_tensor(q, dtype=torch.float32)
+            action[0, layout.gripper_index(name)] = spec.manipulator(name).gripper.position(command.closure)
+            trace[f"{name}_ik_err"].append(float(ik_err))
+        _, _, terminated, truncated, info = wrapper.step(action)
+        P = pot_pose(env)
+        trace["phase"].append(phase)
+        trace["pot_pos"].append(P[:3, 3].tolist())
+        trace["pot_tilt"].append(float(math.acos(min(1.0, P[2, 2]))))
+        trace["stage1"].append(bool(info["stage1_success"][0]))
+        trace["stage2"].append(bool(info["stage2_success"][0]))
+        # Unplanned robot contacts: any body with the workstation or cooktop, and any
+        # non-finger body (or a finger before its gripper closes) with the pot.
+        for pair, value in contact_report(f"{ENV}/Robot").items():
+            robot_path, other_path = pair.split(" | ")
+            robot_body = robot_path.split("/Robot/")[1].split("/")[0]
+            other = other_path.replace(f"{ENV}/", "")
+            arm = next((n for n in plan.names if f"_{n.split('_')[0]}_" in f"_{robot_body}"), None)
+            planned = "finger" in robot_body and other.startswith("pot/") and closed.get(arm, False)
+            if not planned:
+                trace["contacts"].append([len(trace["phase"]) - 1, phase, robot_body, other, value["impulse_Ns"]])
+        for name in plan.names:
+            trace[f"{name}_grasping"].append(bool(env.robot.arm(name).is_grasping("pot")[0]))
+            # Handle slip in the jaw: the TCP's drift in the pot frame since the carry began.
+            trace[f"{name}_slip"].append(float(np.linalg.norm(
+                (np.linalg.inv(P) @ tcp(name))[:3, 3] - plan.grasp_in_pot[name][:3, 3]))
+                if phase in ("lift", "carry", "lower") else None)
+            if step[name].joints is None:
+                trace[f"{name}_tcp_err"].append(servos[name].update(tcp(name), step[name].servo))
+            else:
+                trace[f"{name}_tcp_err"].append(None)
+        if bool(terminated.any() or truncated.any()):
+            trace["terminated_at"] = len(trace["phase"]) - 1
+            break
+    return trace
+
+
+def outcome(env, plan, trace):
+    """Success, stage flags and the first failure cause, from the trace."""
+    phases = trace["phase"]
+    z = np.array([p[2] for p in trace["pot_pos"]])
+    rest_z = plan.rest[2, 3]
+
+    def frac(name, phase):
+        values = [g for g, p in zip(trace[f"{name}_grasping"], phases) if p == phase]
+        return float(np.mean(values)) if values else None
+
+    result = {
+        "demo": plan.demo, "plan_reach_error": plan.reach_error,
+        "place_turn_deg": round(plan.place_turn_deg, 1), "place_shift_m": plan.place_shift,
+        "pot_initial_xy_yaw": [*plan.initial[:2, 3].round(4).tolist(),
+                               round(math.degrees(math.atan2(plan.initial[1, 0], plan.initial[0, 0])), 2)],
+        "steps": len(phases), "seconds": len(phases) * env.step_dt,
+        "success": bool(env.get_task_success()[0]),
+        "stage1_pick": any(trace["stage1"]), "stage2_place": any(trace["stage2"]),
+        "max_rise_m": float(z.max() - rest_z),
+        "max_tilt_rad_while_carried": float(max([t for t, p in zip(trace["pot_tilt"], phases)
+                                                 if p in ("lift", "carry", "lower")], default=0.0)),
+        "terminated_at": trace.get("terminated_at"),
+    }
+    contacts = {}
+    for _, phase, body, other, impulse in trace["contacts"]:
+        key = f"{phase}: {body} | {other}"
+        contacts[key] = [contacts.get(key, [0, 0.0])[0] + 1, max(contacts.get(key, [0, 0.0])[1], impulse)]
+    result["unplanned_contacts"] = {k: {"steps": v[0], "max_impulse_Ns": v[1]} for k, v in contacts.items()}
+    pot_xy = np.array([p[:2] for p in trace["pot_pos"]])
+    first_lift = phases.index("lift") if "lift" in phases else len(phases)
+    result["pot_pushed_before_lift_m"] = float(np.linalg.norm(pot_xy[:first_lift] - pot_xy[0], axis=1).max())
+    result["phase_end"] = {}
+    for phase in dict.fromkeys(phases):
+        last = len(phases) - 1 - phases[::-1].index(phase)
+        result["phase_end"][phase] = {
+            "pot_rise_m": round(float(z[last] - rest_z), 4), "tilt_rad": round(trace["pot_tilt"][last], 3),
+            **{f"{n}_grasp": trace[f"{n}_grasping"][last] for n in plan.names},
+            **{f"{n}_tcp_err": trace[f"{n}_tcp_err"][last] and round(trace[f"{n}_tcp_err"][last], 4) for n in plan.names}}
+    for name in plan.names:
+        result[f"{name}_grasp_frac"] = {p: frac(name, p) for p in ("lift", "carry", "lower", "retreat")}
+        errs = [e for e, p in zip(trace[f"{name}_tcp_err"], phases) if e is not None and p in ("lift", "carry", "lower")]
+        result[f"{name}_max_tcp_err_carry_m"] = float(max(errs)) if errs else None
+        result[f"{name}_max_ik_err_m"] = float(max(trace[f"{name}_ik_err"]))
+        slips = [s for s in trace[f"{name}_slip"] if s is not None]
+        result[f"{name}_max_slip_m"] = float(max(slips)) if slips else None
+    if result["success"]:
+        cause = None
+    elif result["terminated_at"] is not None:
+        cause = f"terminated at step {result['terminated_at']} ({phases[-1]})"
+    elif not result["stage1_pick"]:
+        lost = [n for n in plan.names if (result[f"{n}_grasp_frac"]["lift"] or 0) < 0.5]
+        cause = f"no pick: rise {result['max_rise_m']:.3f} m, weak grasp {lost}"
+    else:
+        cause = "picked but not placed"
+    if cause is not None:
+        notes = [f"max IK error {max(result[f'{n}_max_ik_err_m'] for n in plan.names):.3f} m (plan {plan.reach_error:.3f} m)"]
+        if result["unplanned_contacts"]:
+            notes.append(f"unplanned contacts {sorted(result['unplanned_contacts'])}")
+        notes.append(f"pot pushed {result['pot_pushed_before_lift_m']:.3f} m before lift")
+        cause = f"{cause}; " + "; ".join(notes)
+    result["failure"] = cause
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--episodes", type=int, default=5)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--pair", default="000000", help="pot/cooktop asset index")
+    parser.add_argument("--demos", default="pot_000000.npz", help="glob of YAM pot demos for the handle grasps")
+    parser.add_argument("--output_dir", type=Path, required=True)
+    parser.add_argument("--output_name", default="openarm_scripted_pot")
+    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--save", choices=("success", "all", "none"), default="success")
+    add_simulation_args(parser)
+    args = parser.parse_args()
+
+    from simscale.configs import resolve_device
+
+    overrides = {"robot": {"name": "openarm"}}
+    args.device = resolve_device(TASK, "teleoperation", None, overrides)
+    session = launch_app(args)
+
+    # scipy must load after Kit (loading it first crashes Kit's startup).
+    global Rotation, Slerp
+    from scipy.spatial.transform import Rotation, Slerp
+    import torch
+
+    from pot_grasps import demo_grasps
+    from usd_fk import UsdChain
+
+    from simscale.teleoperation import TeleopManagerWrapper
+    from simscale.utils.task_creation import create_task_environment
+
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    assets = {"pot": str(ASSETS / "Pot_eval" / f"cooking_pot_{args.pair}"),
+              "cooktop": str(ASSETS / "Cooktop_eval" / f"induction_cooktop_{args.pair}")}
+    env = create_task_environment(TASK, assets, mode="teleoperation", device=args.device, num_envs=1,
+                                  config_overrides=overrides, enable_self_collisions=False,
+                                  enable_gripper_grasp_clamp=False, enable_grasp_ray_viz=False, seed=args.seed)
+    env.cfg.env_name = TASK
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    wrapper = TeleopManagerWrapper(env, output_dir=str(args.output_dir), output_filename=args.output_name,
+                                   demos_per_asset=args.episodes)
+    wrapper.set_recording_assets(assets)
+    chain = UsdChain(env.scene["robot"].cfg.spawn.usd_path)
+    demos = demo_grasps(args.demos)
+
+    results = []
+    env.reset()
+    for episode in range(args.episodes):
+        plan = Plan(env, chain, demos)
+        trace = run_episode(env, wrapper, plan, record=args.save != "none")
+        result = outcome(env, plan, trace)
+        result["episode"] = episode
+        keep = args.save == "all" or (args.save == "success" and result["success"])
+        result["saved"] = bool(keep and wrapper.save_trajectory()) if keep else False
+        if not keep:
+            wrapper.reset_task()
+        results.append(dict(result, trace=trace))
+        print("EPISODE", json.dumps(result), flush=True)
+        args.report.write_text(json.dumps({"episodes": results}, default=float))
+
+    summary = {
+        "robot": env.robot.spec.name, "step_dt": env.step_dt, "physics_dt": env.physics_dt,
+        "episodes": len(results), "successes": sum(r["success"] for r in results),
+        "success_rate": sum(r["success"] for r in results) / len(results),
+        "failures": [{"episode": r["episode"], "cause": r["failure"]} for r in results if not r["success"]],
+        "hdf5": str(args.output_dir / f"{args.output_name}.hdf5"),
+        "saved": sum(r["saved"] for r in results),
+    }
+    print("SUMMARY", json.dumps(summary), flush=True)
+    args.report.write_text(json.dumps({"summary": summary, "episodes": results}, default=float))
+    wrapper.close()
+    env.close()
+    session.close()
+
+
+if __name__ == "__main__":
+    main()
