@@ -1,0 +1,29 @@
+#usda 1.0
+(
+    defaultPrim = "phone_charger_wall_power_adapter"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "phone_charger_wall_power_adapter" (
+    prepend apiSchemas = ["IsaacRobotAPI"]
+)
+{
+    string[] isaac:changelog
+    string isaac:description
+    token isaac:license
+    string isaac:namespace
+    rel isaac:physics:robotJoints
+    prepend rel isaac:physics:robotLinks = </phone_charger_wall_power_adapter/adapter>
+    token isaac:robotType
+    string isaac:source
+    string isaac:version
+
+    over "adapter" (
+        prepend apiSchemas = ["IsaacLinkAPI"]
+    )
+    {
+        string isaac:nameOverride
+    }
+}
+
