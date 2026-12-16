@@ -150,6 +150,8 @@ def replay_episode(env, episode: EpisodeData, success_term=None) -> bool:
     # Set initial state
     env_ids = torch.tensor([0], device=env.device, dtype=torch.int64)
     env.scene.reset_to(initial_state, env_ids, is_relative=False)
+    # As after a reset, restart stateful arm controllers at the source's initial joints.
+    env.robot.restart_actuators(env_ids)
     # Source snapshots do not include sensor history. Discard the previous
     # episode's contacts before the pre-step recorder evaluates the first grasp.
     for sensor in env.scene.sensors.values():

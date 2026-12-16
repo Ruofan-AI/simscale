@@ -613,6 +613,7 @@ class YamBimanualEnv(ManipulationEnv):
             if self.lerobot_recorder.is_recording():
                 self.lerobot_recorder.record_frame(self.obs_buf, actions)
 
+        self.robot.begin_control_step()
         obs_dict, reward, terminated, truncated, info = super().step(actions)
 
         if self._domain_rand_manager is not None and self._domain_rand_manager.is_enabled:
@@ -623,6 +624,17 @@ class YamBimanualEnv(ManipulationEnv):
         # tracks the fingers per rendered frame instead of lagging a control step behind.)
 
         return obs_dict, reward, terminated, truncated, info
+
+    def _reset_idx(self, env_ids):
+        """Reset environments, then restart stateful arm controllers at the written joints."""
+        super()._reset_idx(env_ids)
+        self.robot.restart_actuators(env_ids)
+
+    def reset_to(self, state, env_ids=None, seed=None, is_relative=False):
+        """Reset environments to a recorded state, then restart stateful arm controllers there."""
+        result = super().reset_to(state, env_ids=env_ids, seed=seed, is_relative=is_relative)
+        self.robot.restart_actuators(env_ids)
+        return result
 
     def close(self):
         """Release domain-randomization resources and close the Isaac Lab environment."""
@@ -687,4 +699,7 @@ class YamBimanualEnv(ManipulationEnv):
             task_info = self.get_current_task_info()
             extras.update(task_info)
 
+        # The reset's write_data_to_sim (and any warm-up) ran the controllers past their
+        # restart. Restart them where the episode now starts, as a replay of it will.
+        self.robot.restart_actuators(env_ids)
         return obs_dict, extras

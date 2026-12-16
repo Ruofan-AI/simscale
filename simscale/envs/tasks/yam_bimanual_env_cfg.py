@@ -12,6 +12,7 @@ from dataclasses import MISSING
 from typing import Optional, List
 
 import os
+import re
 import isaaclab.sim as sim_utils
 from isaaclab_physx.physics import PhysxCfg
 from isaaclab_visualizers.kit import KitVisualizerCfg
@@ -32,6 +33,11 @@ from simscale.configs.schema import validate_observation_modalities
 from simscale.utils.physics_events import set_rigid_body_friction
 
 
+def _arm_drive_gains_are_zero(articulation_cfg, arm_joints) -> bool:
+    """Whether every actuator driving ``arm_joints`` has zero stiffness and damping."""
+    arm = [cfg for cfg in articulation_cfg.actuators.values()
+           if any(re.fullmatch(expr, joint) for expr in cfg.joint_names_expr for joint in arm_joints)]
+    return bool(arm) and all(not cfg.stiffness and not cfg.damping for cfg in arm)
 
 
 @configclass
@@ -207,6 +213,11 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                                 "verbose": False}))
 
             gains = spec.controller_randomization
+            if gains is not None and _arm_drive_gains_are_zero(getattr(self.scene, m.articulation), m.arm_joints):
+                # randomize_actuator_gains scales the actuator's stiffness and damping. An explicit
+                # motor law (OpenArm's calibrated actuator) has none: zero stays zero, a no-op.
+                raise ValueError(f"robot {spec.name}: controller_randomization cannot reach {m.name}, "
+                                 "whose arm actuator has zero drive gains (an explicit motor law)")
             setattr(self.events, f"reset_{m.name}_controller_gains", None if gains is None else EventTermCfg(
                 func=mdp.randomize_actuator_gains, mode="reset",
                 params={"asset_cfg": arm_joints,
