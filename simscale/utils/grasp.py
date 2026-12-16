@@ -857,10 +857,14 @@ def _make_grasp_assist(env, spec: dict) -> GraspAssist:
 
     if mechanism == "friction":
         f = dict(spec.get("friction", {}))
+        low = f.get("low", env.robot.spec.finger_friction)
+        if low is None:
+            raise ValueError(f"grasp assist on {arm}: mechanism 'friction' needs friction.low, because "
+                             f"robot {env.robot.spec.name} keeps its USD finger friction (finger_friction: null)")
         return FrictionGraspAssist(
             env, arm, target, engage_delay_s=delay,
             high=f.get("high", 100.0),
-            low=f.get("low", env.robot.spec.finger_friction),
+            low=low,
             verbose=f.get("verbose", False),
         )
     if mechanism == "target_friction":

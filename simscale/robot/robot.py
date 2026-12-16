@@ -359,7 +359,7 @@ class Gripper(EndEffector):
             spec (RobotSpec): The robot's hardware spec.
             manipulator (Manipulator): The gripper's manipulator.
             grasp_cfg (dict): ``{"normal_force_thresh", "check_pad", "pad_min_frac",
-                "pad_max_frac"}``.
+                "pad_max_frac", "blocked_jaw_m"}``.
             default_target (str): Scene-object name used when ``is_grasping`` is called without
                 an explicit target.
         """
@@ -370,6 +370,10 @@ class Gripper(EndEffector):
         self.default_target = default_target
         self._cfg = grasp_cfg
         self.fingers = [Finger(scene, spec, manipulator, finger.key) for finger in manipulator.fingers]
+        self._jaw = manipulator.gripper
+        self._jaw_joint_id = resolve_indices(
+            manipulator, scene[manipulator.articulation].joint_names, scene[manipulator.articulation].body_names
+        ).gripper_joint_id
         # Grasp-assist geometry (robot facts from the table): the body a grasped object welds
         # to, and the finger body names. Consumed by simscale/utils/grasp.py so the
         # assist stays robot/gripper-agnostic.
@@ -431,10 +435,13 @@ class Gripper(EndEffector):
 
         thresh = self._cfg["normal_force_thresh"] if normal_force_thresh is None else normal_force_thresh
         try:
-            # (1) Contact force on the target object -- mandatory. Every finger must touch.
-            grasping = torch.ones(len(env_ids), dtype=torch.bool, device=device)
-            for finger in self.fingers:
-                grasping &= finger.is_touching(target_object, thresh, env_ids)
+            # (1) Contact force on the target object -- mandatory. Every finger must touch,
+            # or (with ``blocked_jaw_m``) one finger touches while the object holds the jaw
+            # open: in a two-arm carry the other arm can load one pad and unload the other.
+            touching = torch.stack([finger.is_touching(target_object, thresh, env_ids) for finger in self.fingers])
+            grasping = touching.all(dim=0)
+            if self._cfg["blocked_jaw_m"] is not None:
+                grasping |= touching.any(dim=0) & (self.jaw_blocked_by(env_ids) > self._cfg["blocked_jaw_m"])
             if not torch.any(grasping):
                 return grasping
 
@@ -451,6 +458,13 @@ class Gripper(EndEffector):
         except Exception as e:
             print(f"[grasp] error for {self.arm_name} on '{target_object}': {e}")
             return torch.zeros(len(env_ids), dtype=torch.bool, device=device)
+
+    def jaw_blocked_by(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """How far (m) the jaw stays open of its commanded position, per env (0 when it reached it)."""
+        asset = self.scene[self.articulation]
+        measured = asset.data.joint_pos.torch[env_ids, self._jaw_joint_id]
+        target = asset.data.joint_pos_target.torch[env_ids, self._jaw_joint_id]
+        return ((target - measured) * self._jaw.closing_sign).clamp(min=0.0)
 
     def grasped_body_index(
         self,
@@ -611,7 +625,7 @@ def _grasp_cfg_from_spec(spec) -> dict:
             thresholds (grasp detection is a robot property).
 
     Returns:
-        dict: ``{"normal_force_thresh", "check_pad", "pad_min_frac", "pad_max_frac"}``.
+        dict: ``{"normal_force_thresh", "check_pad", "pad_min_frac", "pad_max_frac", "blocked_jaw_m"}``.
     """
     grasp = spec.grasp_detection
     return {
@@ -619,6 +633,7 @@ def _grasp_cfg_from_spec(spec) -> dict:
         "check_pad": grasp.get("check_pad", True),
         "pad_min_frac": grasp.get("pad_min_frac", 0.0),
         "pad_max_frac": grasp.get("pad_max_frac", 1.0),
+        "blocked_jaw_m": grasp.get("blocked_jaw_m"),
     }
 
 
