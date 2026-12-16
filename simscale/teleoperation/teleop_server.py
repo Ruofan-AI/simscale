@@ -1,5 +1,6 @@
 """Bimanual joint control and HDF5 demonstration recording for JoyLo and YAM Leader."""
 
+import numpy as np
 import torch
 from typing import Dict, Any, Tuple
 
@@ -7,7 +8,6 @@ from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.managers import RecorderManager
 from simscale.datasets.metadata import write_asset_paths
 from simscale.utils.recorders import StreamingRecorderManager
-from simscale.robot.yam import YamActionLayout
 
 
 def _serialize_task_info(data: Any) -> Any:
@@ -161,7 +161,7 @@ class TeleopManagerWrapper:
         """Apply a bimanual action and record the step when a demonstration is active.
 
         Args:
-            action (torch.Tensor): Action to apply, float tensor of shape (num_envs, 14).
+            action (torch.Tensor): Action to apply, float tensor of shape (num_envs, layout.dim).
             metadata (Dict[str, Any] | None): Extra key/values merged into the returned info dict.
 
         Returns:
@@ -301,11 +301,11 @@ class TeleopManagerWrapper:
 
 
 class BimanualRPCServer:
-    """RPC-facing controller exposing 14-dim bimanual joint commands over a task environment.
+    """RPC-facing controller exposing absolute bimanual joint commands over a task environment.
 
-    The leader pushes a 14-dim command ``[left_arm(6), left_gripper(1),
-    right_arm(6), right_gripper(1)]``; the server caches it and assembles the
-    action tensor that drives the next env step. Optionally records via a
+    The leader pushes a command laid out by the robot's action layout (``[left_arm(dof),
+    left_gripper(1), right_arm(dof), right_gripper(1)]``); the server caches it and
+    assembles the action tensor that drives the next env step. Optionally records via a
     :class:`TeleopManagerWrapper`.
     """
 
@@ -319,115 +319,59 @@ class BimanualRPCServer:
         """
         self.task_env = task_env
         self.teleop_wrapper = teleop_wrapper
-        
-        # Command storage for bimanual control
-        self.left_arm_command = None
-        self.right_arm_command = None
-        self.left_gripper_command = None
-        self.right_gripper_command = None
-        
-    def get_left_joint_pos(self):
-        """Read the left arm's six joint positions (arm DOF only, gripper excluded).
+        self.layout = task_env.robot.layout
+        # Latest leader command, shape (layout.dim,); None holds the measured pose.
+        self.command = None
 
-        Returns:
-            np.ndarray: Joint positions, float32 array of shape (6,).
-        """
-        left_arm = self.task_env.scene["left_arm"]
-        return left_arm.data.joint_pos.torch[0, :6].cpu().numpy()  # First 6 joints (arm only)
-
-    def get_right_joint_pos(self):
-        """Read the right arm's six joint positions (arm DOF only, gripper excluded).
-
-        Returns:
-            np.ndarray: Joint positions, float32 array of shape (6,).
-        """
-        right_arm = self.task_env.scene["right_arm"]
-        return right_arm.data.joint_pos.torch[0, :6].cpu().numpy()  # First 6 joints (arm only)
-
-    def get_left_gripper_pos(self):
-        """Read the left gripper's continuous finger-joint position.
-
-        Returns:
-            float: Measured prismatic finger position in meters.
-        """
-        left_arm = self.task_env.scene["left_arm"]
-        return float(
-            left_arm.data.joint_pos.torch[
-                0, YamActionLayout.ARM_GRIPPER_JOINT_INDEX
-            ].item()
-        )
-
-    def get_right_gripper_pos(self):
-        """Read the right gripper's continuous finger-joint position.
-
-        Returns:
-            float: Measured prismatic finger position in meters.
-        """
-        right_arm = self.task_env.scene["right_arm"]
-        return float(
-            right_arm.data.joint_pos.torch[
-                0, YamActionLayout.ARM_GRIPPER_JOINT_INDEX
-            ].item()
-        )
-
-    def command_bimanual_joint_pos(self, joint_pos):
-        """Cache a 14-dim bimanual joint command for the next step.
+    def get_joint_pos(self, arm_name: str) -> np.ndarray:
+        """Read one arm's measured joint positions in table order (gripper excluded).
 
         Args:
-            joint_pos (Sequence[float]): Length-14 command
-                ``[left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)]``.
+            arm_name (str): Manipulator name, e.g. ``"left_arm"``.
+
+        Returns:
+            np.ndarray: Joint positions, float32 array of shape (dof,).
+        """
+        return self.task_env.robot.arm(arm_name).arm_joint_pos()[0].cpu().numpy()
+
+    def measured_action(self) -> np.ndarray:
+        """The action that holds every arm and gripper at its measured position, shape (dim,)."""
+        return self.task_env.robot.measured_action()[0].cpu().numpy()
+
+    def command_bimanual_joint_pos(self, joint_pos):
+        """Cache a bimanual joint command for the next step.
+
+        Args:
+            joint_pos (Sequence[float]): Length ``layout.dim`` command
+                ``[left_arm(dof), left_gripper(1), right_arm(dof), right_gripper(1)]``.
                 Gripper entries are absolute finger joint positions (continuous).
 
         Raises:
-            ValueError: if ``joint_pos`` does not have length 14.
+            ValueError: if ``joint_pos`` does not have length ``layout.dim``.
         """
-        if len(joint_pos) != YamActionLayout.DIM:
+        if len(joint_pos) != self.layout.dim:
             raise ValueError(
-                f"Expected {YamActionLayout.DIM} DOF for bimanual control, "
+                f"Expected {self.layout.dim} DOF for bimanual control, "
                 f"got {len(joint_pos)}"
             )
+        self.command = np.asarray(joint_pos, dtype=np.float32).copy()
 
-        # Set individual commands
-        self.left_arm_command = joint_pos[YamActionLayout.LEFT_ARM]
-        self.right_arm_command = joint_pos[YamActionLayout.RIGHT_ARM]
-        # Gripper values are absolute finger joint positions (continuous control)
-        self.left_gripper_command = float(joint_pos[YamActionLayout.LEFT_GRIPPER])
-        self.right_gripper_command = float(joint_pos[YamActionLayout.RIGHT_GRIPPER])
+    def clear_commands(self) -> None:
+        """Drop the cached command so the next step holds the measured pose."""
+        self.command = None
 
     def get_combined_action(self):
-        """Assemble the 14-dim bimanual action tensor from cached commands.
+        """Assemble the bimanual action tensor from the cached command.
 
-        Any command not yet set falls back to the arm/gripper's current measured state.
+        Without a command, the arms and grippers hold their current measured state.
 
         Returns:
-            torch.Tensor: Action of shape (1, 14),
-            ``[left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)]``.
+            torch.Tensor: Action of shape (1, layout.dim).
         """
-        # Get current positions if no commands set
-        if self.left_arm_command is None:
-            self.left_arm_command = self.get_left_joint_pos()
-        if self.right_arm_command is None:
-            self.right_arm_command = self.get_right_joint_pos()
-        if (
-            not hasattr(self, "left_gripper_command")
-            or self.left_gripper_command is None
-        ):
-            self.left_gripper_command = self.get_left_gripper_pos()
-        if (
-            not hasattr(self, "right_gripper_command")
-            or self.right_gripper_command is None
-        ):
-            self.right_gripper_command = self.get_right_gripper_pos()
+        if self.command is None:
+            self.command = self.measured_action()
+        return torch.from_numpy(self.command).float().to(self.task_env.device)[None]
 
-        # Assemble [left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)].
-        combined_action = torch.zeros(1, YamActionLayout.DIM, device=self.task_env.device)
-        combined_action[0, YamActionLayout.LEFT_ARM] = torch.from_numpy(self.left_arm_command).float()
-        combined_action[0, YamActionLayout.LEFT_GRIPPER] = self.left_gripper_command
-        combined_action[0, YamActionLayout.RIGHT_ARM] = torch.from_numpy(self.right_arm_command).float()
-        combined_action[0, YamActionLayout.RIGHT_GRIPPER] = self.right_gripper_command
-
-        return combined_action
-    
     def step_with_commands(self, metadata: Dict[str, Any] = None):
         """Step the environment using the currently cached commands.
 
