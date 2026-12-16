@@ -1,8 +1,8 @@
-"""Shared MimicGen embodiment base for the YAM bimanual robot.
+"""Shared MimicGen embodiment base for the bimanual robots.
 
 The IsaacLab Mimic interface mixes two concerns: embodiment methods (eef pose <->
 joint action, via FK/IK) and task methods (subtask signals, object poses). The
-embodiment methods are identical for every YAM task, so they live here once;
+embodiment methods are identical for every task, so they live here once;
 task envs subclass this and implement only the task methods
 (``get_subtask_term_signals`` and ``get_object_poses``).
 """
@@ -33,14 +33,24 @@ class ActionRequest(Protocol):
 _SOURCE_JOINT_LIMIT_TOLERANCE_RAD = 1.0e-4
 
 
+def _jacobian_index(arm) -> tuple[int, list[int]]:
+    """Row of the arm's eef body and columns of its arm joints in the articulation Jacobian.
+
+    PhysX omits the root body from a fixed-base Jacobian and prepends six root DOFs to a
+    floating-base one.
+    """
+    if arm.asset.is_fixed_base:
+        return arm.eef_body_id - 1, arm.arm_joint_ids
+    return arm.eef_body_id, [joint_id + 6 for joint_id in arm.arm_joint_ids]
+
+
 class YamMimicEnv(ManagerBasedRLMimicEnv):
-    """YAM bimanual embodiment implementation of the IsaacLab Mimic API.
+    """Measured-pose J-PARSE embodiment implementation of the IsaacLab Mimic API.
 
     Provides the robot-kinematics half of the Mimic interface (eef pose, target-pose
-    -> joint action via J-PARSE IK, and the inverse), shared by every YAM MimicGen
-    task. Assumes the bimanual 6-DOF + 1-gripper layout (action format
-    ``[left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)]``) and the two
-    scene arms ``"left_arm"`` / ``"right_arm"``.
+    -> joint action via one J-PARSE step from the measured joints, and the inverse),
+    shared by every MimicGen task. The action follows ``self.robot.layout``: per
+    manipulator, its arm joint targets then one gripper column.
     """
 
     EEF_BODY_NAME = "link_6"
@@ -204,22 +214,23 @@ class YamMimicEnv(ManagerBasedRLMimicEnv):
 
         Returns:
             torch.Tensor: Float32 joint/gripper commands of shape (len(requests),
-            14), on the environment device and in request order.
+            layout.dim), on the environment device and in request order.
         """
         from simscale.utils.jparse_ik import jparse_pseudo_inverse_batch
 
+        layout = self.robot.layout
+        arms = {name: self.robot.arm(name) for name in layout.names}
         ids = torch.tensor([r.env_id for r in requests], device=self.device, dtype=torch.long)
         count = len(requests)
-        actions = torch.zeros((count, 14), device=self.device)
-        limits = torch.stack([self.scene[name].data.joint_pos_limits.torch[ids, :6]
-                              for name in ("left_arm", "right_arm")], dim=1)
+        actions = torch.zeros((count, layout.dim), device=self.device)
+        limits = {name: arm.asset.data.joint_pos_limits.torch[ids][:, arm.arm_joint_ids]
+                  for name, arm in arms.items()}  # (count, dof, 2)
         parts, keys = [], []
-        explicit = [[False, False] for _ in requests]
-        for side, name in enumerate(("left_arm", "right_arm")):
-            arm = self.scene[name]
-            offset = side * 7
-            actions[:, offset:offset+6] = arm.data.joint_pos.torch[ids, :6]
-            actions[:, offset+6] = torch.stack([
+        explicit = [set() for _ in requests]
+        for name, arm in arms.items():
+            asset, columns, dof = arm.asset, layout.arm_slice(name), arm.manipulator.dof
+            actions[:, columns] = asset.data.joint_pos.torch[ids][:, arm.arm_joint_ids]
+            actions[:, layout.gripper_index(name)] = torch.stack([
                 torch.as_tensor(r.gripper_action_dict.get(name, 0.), device=self.device,
                                 dtype=actions.dtype).reshape(-1)[0] for r in requests])
             direct_rows, direct_targets, active_rows = [], [], []
@@ -231,31 +242,31 @@ class YamMimicEnv(ManagerBasedRLMimicEnv):
                 if target is None:
                     active_rows.append(row)
                     continue
-                explicit[row][side] = True
+                explicit[row].add(name)
                 target = target.to(device=self.device, dtype=torch.float32).flatten()
-                if target.shape != (6,):
-                    request.error = ValueError(f"Expected six joint targets for {name}, got {tuple(target.shape)}")
+                if target.shape != (dof,):
+                    request.error = ValueError(
+                        f"Expected {dof} joint targets for {name}, got {tuple(target.shape)}")
                     continue
                 direct_rows.append(row)
                 direct_targets.append(target)
             if direct_rows:
                 targets = torch.stack(direct_targets)
-                bounds = limits[direct_rows, side]
+                bounds = limits[name][direct_rows]
                 invalid = (~torch.isfinite(targets)).any(-1) | (
                     (targets < bounds[..., 0] - _SOURCE_JOINT_LIMIT_TOLERANCE_RAD) |
                     (targets > bounds[..., 1] + _SOURCE_JOINT_LIMIT_TOLERANCE_RAD)).any(-1)
                 for bad in invalid.nonzero(as_tuple=False).flatten().tolist():
                     requests[direct_rows[bad]].error = ValueError(
                         f"Source joint target for {name} contains non-finite values or violates current USD limits")
-                actions[direct_rows, offset:offset+6] = targets.clamp(bounds[..., 0], bounds[..., 1])
+                actions[direct_rows, columns] = targets.clamp(bounds[..., 0], bounds[..., 1])
             if not active_rows:
                 continue
             active_ids = ids[active_rows]
             targets = torch.stack([requests[row].target_eef_pose_dict[name].reshape(4, 4) for row in active_rows])
-            base = arm.data.root_pose_w.torch[active_ids]
-            body_id = self._get_eef_body_idx(arm)
-            jac_id = body_id - 1 if arm.is_fixed_base else body_id
-            pose = arm.data.body_pose_w.torch[active_ids, body_id]
+            base = asset.data.root_pose_w.torch[active_ids]
+            jac_row, jac_columns = _jacobian_index(arm)
+            pose = asset.data.body_pose_w.torch[active_ids, arm.eef_body_id]
             pos, quat = subtract_frame_transforms(base[:, :3], base[:, 3:7], pose[:, :3], pose[:, 3:7])
             goal_pos, goal_quat = subtract_frame_transforms(
                 base[:, :3], base[:, 3:7], targets[:, :3, 3], PoseUtils.quat_from_matrix(targets[:, :3, :3]))
@@ -263,48 +274,57 @@ class YamMimicEnv(ManagerBasedRLMimicEnv):
                 pos, quat, goal_pos, goal_quat, rot_error_type="axis_angle")
             hold = ((goal_pos - pos).norm(dim=-1) < 1e-3) & (
                 PoseUtils.quat_error_magnitude(goal_quat, quat) < 1e-3)
-            jac = wp.to_torch(arm.root_view.get_jacobians())[active_ids, jac_id, :, :6]
+            jac = wp.to_torch(asset.root_view.get_jacobians())[active_ids, jac_row][..., jac_columns]
             parts.append((jac, torch.cat((pos_error, rot_error), dim=-1),
-                          arm.data.joint_pos.torch[active_ids, :6], limits[active_rows, side], hold))
-            keys.append((active_rows, offset))
+                          asset.data.joint_pos.torch[active_ids][:, arm.arm_joint_ids],
+                          limits[name][active_rows], hold))
+            keys.append((active_rows, columns))
         if parts:
             jac, delta, joints, bounds, hold = [torch.cat(items) for items in zip(*parts)]
             correction = (jparse_pseudo_inverse_batch(jac) @ delta.double().unsqueeze(-1)).squeeze(-1)
             commands = (joints + correction.to(joints.dtype)).clamp(bounds[..., 0], bounds[..., 1])
             commands = torch.where(hold[:, None], joints, commands)
             begin = 0
-            for rows, offset in keys:
-                actions[rows, offset:offset+6] = commands[begin:begin+len(rows)]
+            for rows, columns in keys:
+                actions[rows, columns] = commands[begin:begin+len(rows)]
                 begin += len(rows)
         include_explicit = getattr(self, "_batch_noise_explicit_targets", False)
         clip_noise = getattr(self, "_batch_noise_clip", False)
-        joint_actions = torch.stack((actions[:, :6], actions[:, 7:13]), dim=1)
         if clip_noise:
-            invalid = (~torch.isfinite(joint_actions)).any(dim=(1, 2)) | (
-                (joint_actions < limits[..., 0] - 1e-6) |
-                (joint_actions > limits[..., 1] + 1e-6)).any(dim=(1, 2))
+            invalid = torch.zeros(count, dtype=torch.bool, device=self.device)
+            for name in arms:
+                joints, bounds = actions[:, layout.arm_slice(name)], limits[name]
+                invalid |= (~torch.isfinite(joints)).any(-1) | (
+                    (joints < bounds[..., 0] - 1e-6) | (joints > bounds[..., 1] + 1e-6)).any(-1)
             for row in invalid.nonzero(as_tuple=False).flatten().tolist():
                 requests[row].error = ValueError("Nominal command exceeds authored joint limits or is non-finite")
-            joint_actions = joint_actions.clamp(limits[..., 0], limits[..., 1])
-        noise = torch.zeros_like(joint_actions)
+            self._clamp_arm_columns(actions, limits)
+        noise = torch.zeros_like(actions)
         for row, request in enumerate(requests):
             if request.error is not None:
                 continue
-            for side, name in enumerate(("left_arm", "right_arm")):
+            for name, arm in arms.items():
                 sigma = (request.action_noise_dict or {}).get(name, 0.)
-                if sigma and sigma > 0 and (include_explicit or not explicit[row][side]):
-                    noise[row, side] = sigma * torch.randn(6, device=self.device)
-        joint_actions = joint_actions + noise
+                if sigma and sigma > 0 and (include_explicit or name not in explicit[row]):
+                    noise[row, layout.arm_slice(name)] = sigma * torch.randn(arm.manipulator.dof, device=self.device)
+        actions += noise
         if clip_noise:
-            joint_actions = joint_actions.clamp(limits[..., 0], limits[..., 1])
-            invalid = (~torch.isfinite(joint_actions)).any(dim=(1, 2))
+            self._clamp_arm_columns(actions, limits)
+            invalid = torch.zeros(count, dtype=torch.bool, device=self.device)
+            for name in arms:
+                invalid |= (~torch.isfinite(actions[:, layout.arm_slice(name)])).any(-1)
             for row in invalid.nonzero(as_tuple=False).flatten().tolist():
                 requests[row].error = ValueError("Non-finite noisy command")
-        actions[:, :6], actions[:, 7:13] = joint_actions[:, 0], joint_actions[:, 1]
         for row, request in enumerate(requests):
             if request.error is not None:
                 actions[row] = self.action_manager.action[request.env_id]
         return actions
+
+    def _clamp_arm_columns(self, actions: torch.Tensor, limits: dict[str, torch.Tensor]) -> None:
+        """Clamp each manipulator's arm columns of ``actions`` (count, dim) to its (count, dof, 2) limits."""
+        for name, bounds in limits.items():
+            columns = self.robot.layout.arm_slice(name)
+            actions[:, columns] = actions[:, columns].clamp(bounds[..., 0], bounds[..., 1])
 
     @staticmethod
     def _validate_source_joint_target(arm, target, eef_name: str, env_id: int) -> torch.Tensor:
