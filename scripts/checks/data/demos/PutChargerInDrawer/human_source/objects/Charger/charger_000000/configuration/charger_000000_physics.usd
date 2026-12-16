@@ -1,0 +1,88 @@
+#usda 1.0
+(
+    defaultPrim = "phone_charger_wall_power_adapter"
+    metersPerUnit = 1
+    subLayers = [
+        @charger_000000_base.usd@
+    ]
+    upAxis = "Z"
+)
+
+over "phone_charger_wall_power_adapter"
+{
+    over "adapter" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = </colliders/adapter>
+        )
+        {
+        }
+    }
+}
+
+over "colliders"
+{
+    over "adapter"
+    {
+        over "ac_pin_left"
+        {
+            over "cylinder" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+
+        over "ac_pin_right"
+        {
+            over "cylinder" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+
+        over "output_tongue_primary"
+        {
+            over "box" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+
+        over "output_tongue_secondary"
+        {
+            over "box" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+
+        over "adapter_col_0"
+        {
+            over "World" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            )
+            {
+                uniform token physics:approximation = "convexHull"
+            }
+        }
+    }
+
+    def PhysicsCollisionGroup "robotCollisionGroup"
+    {
+        prepend rel collection:colliders:includes = </phone_charger_wall_power_adapter>
+    }
+
+    def PhysicsCollisionGroup "collidersCollisionGroup"
+    {
+        prepend rel collection:colliders:includes = </colliders>
+        prepend rel physics:filteredGroups = </colliders/robotCollisionGroup>
+    }
+}
+
