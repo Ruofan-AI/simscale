@@ -12,7 +12,6 @@ Use :func:`get_robot` to obtain the spec for a named robot, e.g. ``get_robot("ya
 
 import os
 import math
-from copy import deepcopy
 from pathlib import Path
 
 import yaml
@@ -119,47 +118,6 @@ class RobotSpec:
                 f"{self.name} gripper finger_friction must be non-negative, got {value}"
             )
         return value
-
-    @property
-    def gripper_model(self) -> str:
-        """Selected gripper model name.
-
-        The robot YAML defines available models and selects ``yam`` by default.
-        A task can select a configured model with ``robot.gripper.model``.
-        """
-        model = str(self.gripper.get("model", "yam"))
-        if model not in self.gripper.get("models", {}):
-            available = sorted(self.gripper.get("models", {}))
-            raise ValueError(
-                f"Unknown {self.name} gripper model {model!r}; available: {available}"
-            )
-        return model
-
-    @property
-    def gripper_model_config(self) -> dict:
-        """Configuration for :attr:`gripper_model`."""
-        return self.gripper["models"][self.gripper_model]
-
-    def with_gripper_model(self, model: str) -> "RobotSpec":
-        """Return a copy of this specification using ``model`` for its gripper."""
-        available = sorted(self.gripper.get("models", {}))
-        if model not in available:
-            raise ValueError(
-                f"Unknown {self.name} gripper model {model!r}; available: {available}"
-            )
-        data = deepcopy(self.raw)
-        data["gripper"]["model"] = model
-        return RobotSpec(self.name, data)
-
-    @property
-    def gripper_usd_file(self) -> str:
-        """Robot USD filename associated with the selected gripper model."""
-        usd_file = self.gripper_model_config.get("usd_file")
-        if not isinstance(usd_file, str) or not usd_file:
-            raise ValueError(
-                f"Gripper model {self.gripper_model!r} has no non-empty usd_file"
-            )
-        return usd_file
 
     def finger_open(self, side: str) -> float:
         """Open joint position of one finger.
@@ -372,13 +330,6 @@ class RobotSpec:
                 ``keypoints`` the ``[tip, base1, base2]`` pad points (3-lists) in the
                 finger-link frame.
         """
-        keypoint_overrides = self.gripper_model_config.get("finger_keypoints", {})
-        unknown = sorted(set(keypoint_overrides) - set(self.raw["fingers"]))
-        if unknown:
-            raise ValueError(
-                f"Gripper model {self.gripper_model!r} overrides unknown fingers: "
-                f"{unknown}"
-            )
         return {
             key: {
                 "path": v["path"],
@@ -386,7 +337,7 @@ class RobotSpec:
                 "sensor_path": v["path"],
                 "keypoints": [
                     list(point)
-                    for point in keypoint_overrides.get(key, v["keypoints"])
+                    for point in v["keypoints"]
                 ],
             }
             for key, v in self.raw["fingers"].items()
@@ -452,15 +403,6 @@ class RobotSpec:
 
     # ---- controller ----------------------------------------------------
     @property
-    def controller(self) -> dict:
-        """Raw controller block.
-
-        Returns:
-            dict: ``{joint: {"stiffness", "damping"}}``.
-        """
-        return self.raw["controller"]
-
-    @property
     def controller_randomization(self) -> dict | None:
         """Validated reset-time arm gain scales, or None when disabled."""
         config = self.raw.get("controller_randomization", {})
@@ -480,44 +422,6 @@ class RobotSpec:
                 raise ValueError(f"robot.controller_randomization.{key} must be two positive finite ordered scales")
             ranges[key] = tuple(float(x) for x in value)
         return ranges if config.get("enabled", False) else None
-
-    def controller_gains(self, side: str | None = None) -> dict:
-        """Return resolved PD gains keyed by actuator group.
-
-        ``controller`` supplies shared defaults. For ``side="left"`` or
-        ``"right"``, ``arms.<side>.controller`` overrides individual fields on
-        top of those defaults. Set a side override to null to restore shared
-        gains in a task profile. Omitting side returns only the shared gains.
-        The returned map is independent of this spec and the other arm.
-        """
-        if side is not None and side not in ("left", "right"):
-            raise ValueError(f"Controller side must be 'left' or 'right', got {side!r}")
-        gains = deepcopy(self.controller)
-        if side is not None:
-            override = self.arms[side].get("controller", {})
-            if override is None:
-                override = {}
-            if not isinstance(override, dict):
-                raise ValueError(f"arms.{side}.controller must be a joint-to-gains mapping")
-            unknown = set(override) - set(gains)
-            if unknown:
-                raise ValueError(f"Unknown controller joints for {side}: {sorted(unknown)}")
-            gains = deep_merge(gains, override)
-        obsolete = {"default", "base", "high_pd"}.intersection(gains)
-        if obsolete:
-            raise ValueError(
-                "Named controller presets are no longer supported; set "
-                "robot.controller.<joint>.stiffness/damping directly "
-                f"(obsolete keys: {sorted(obsolete)})"
-            )
-        for joint, values in gains.items():
-            if not isinstance(values, dict) or set(values) != {"stiffness", "damping"}:
-                raise ValueError(f"Controller {joint} must contain stiffness and damping")
-            for field, value in values.items():
-                if (isinstance(value, bool) or not isinstance(value, (int, float))
-                        or not math.isfinite(value) or value < 0):
-                    raise ValueError(f"Controller {joint}.{field} must be finite and non-negative")
-        return gains
 
     # ---- physics -------------------------------------------------------
     @property

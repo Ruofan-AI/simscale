@@ -376,17 +376,22 @@ def main():
         disable_default_recorder=True,
     )
     if args.diagnostics_only:
-        resolved_robot = task_env.cfg._robot_spec
-        for side in ("left", "right"):
-            gains = resolved_robot.controller_gains(side)
-            print("[DIAG] Resolved controller", side, json.dumps({
-                joint: gains[joint] for joint in (f"joint{i}" for i in range(1, 7))
-            }), flush=True)
-            arm = task_env.scene[f"{side}_arm"]
+        resolved_robot = task_env.robot.spec
+        if resolved_robot.name == "yam":
+            # YAM resolves PD gains per articulation from its config.
+            from simscale.robot.yam.yam import controller_gains
+
+            for m in resolved_robot.manipulators:
+                gains = controller_gains(resolved_robot, m.articulation)
+                print("[DIAG] Resolved controller", m.name, json.dumps({
+                    joint: gains[joint] for joint in m.arm_joints
+                }), flush=True)
+        for name in resolved_robot.articulations:
+            articulation = task_env.scene[name]
             for field in ("joint_stiffness", "joint_damping"):
-                value = getattr(arm.data, field, None)
+                value = getattr(articulation.data, field, None)
                 if value is not None:
-                    print("[DIAG] Active", side, field, value[0].cpu().tolist(), flush=True)
+                    print("[DIAG] Active", name, field, value[0].cpu().tolist(), flush=True)
     # Replay exports LeRobot observations, so disable the Mimic HDF5 recorder.
     disable_replay_hdf5_recording(task_env)
 

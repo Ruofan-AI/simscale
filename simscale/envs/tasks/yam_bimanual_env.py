@@ -250,7 +250,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         else ROBOT
     )
     cfg._robot_spec = robot_spec
-    print(f"[INFO] Creating {env_name} in {mode} mode with {robot_spec.name} ({robot_spec.gripper_model} gripper)")
+    print(f"[INFO] Creating {env_name} in {mode} mode with robot {robot_spec.name}")
 
     # Per-arm grasp-detection targets come from the task YAML grasp_detect block
     # ({arm: [object, ...]}); only the listed arms get finger contact sensors. A
