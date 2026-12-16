@@ -286,12 +286,8 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     if 'init_joint_pos_randomization' in kwargs:
         cfg.configure_init_joint_pos_randomization(kwargs['init_joint_pos_randomization'])
 
-    # Robot events from the task-resolved spec: finger friction and controller-gain randomization.
-    cfg.configure_finger_friction(robot_spec)
-    cfg.configure_controller_randomization(robot_spec)
-
-    # Select the robot's primary grasp target from the configured arms, preferring
-    # the left arm. YamBimanualEnv reads this when constructing the robot.
+    # Select the robot's primary grasp target from the configured arms, preferring the
+    # first manipulator. YamBimanualEnv reads this when constructing the robot.
     cfg._grasp_target = 'obj_0'
     if detect_map:
         _primary = detect_map.get(robot_spec.arm_names[0]) or next((objs for objs in detect_map.values() if objs), [])

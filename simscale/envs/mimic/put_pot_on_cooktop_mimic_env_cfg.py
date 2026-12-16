@@ -37,14 +37,6 @@ class PotSubTaskConfig(SubTaskConfig):
 class PutPotOnCooktopMimicEnvCfg(PutPotOnCooktopManagerEnvCfg, MimicEnvCfg):
     """MimicGen config for bimanual PutPotOnCooktop."""
 
-    def configure_init_joint_pos_randomization(self, init_joint_pos_randomization: float):
-        """Randomize only the six arm joints, leaving gripper joints at home."""
-        arm_joints = [f"joint{index}" for index in range(1, 7)]
-        for side in ("left", "right"):
-            event = getattr(self.events, f"reset_robot_arms_{side}")
-            event.params["asset_cfg"].joint_names = arm_joints
-        super().configure_init_joint_pos_randomization(init_joint_pos_randomization)
-
     def __post_init__(self):
         super().__post_init__()
 
