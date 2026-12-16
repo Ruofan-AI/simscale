@@ -66,11 +66,7 @@ def checked_output() -> Iterator[tuple[Path, check_common.ReplayProgram]]:
             with tempfile.TemporaryDirectory() as temporary:
                 output = args.output_dir or Path(temporary)
                 yield output, program
-                if args.write_golden:
-                    check_common.write_golden(OUTPUT_NAMES, output)
-                    print(f"[CHECK] wrote {len(OUTPUT_NAMES)} golden files")
-                exit_code = 0 if args.write_golden or args.output_dir else check_common.compare_dirs(
-                    OUTPUT_NAMES, output, check_common.GOLDEN_DIR)
+                exit_code = check_common.finish_outputs(OUTPUT_NAMES, output, args)
         finally:
             if sys.exception() is not None:
                 traceback.print_exc()

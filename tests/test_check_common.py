@@ -1,3 +1,4 @@
+import argparse
 import fcntl
 import io
 import os
@@ -49,6 +50,31 @@ class ComparisonTest(unittest.TestCase):
             self.assertIn("4 values differ, key/shape/dtype mismatches: 1\n", output.getvalue())
             self.assertIn("data/demo_0/actions[0, 0]", output.getvalue())
             self.assertIn("data/demo_2/actions", output.getvalue())
+
+    def test_each_mode_requires_finite_replay_outputs(self):
+        parser = argparse.ArgumentParser()
+        check_common.add_check_args(parser)
+        with tempfile.TemporaryDirectory() as root:
+            folder, golden = Path(root), Path(root, "golden")
+            self.enterContext(patch.object(check_common, "GOLDEN_DIR", golden))
+            for name, key in (("out.hdf5", "data/demo_0/states/rigid_object/pot/root_pose"),
+                              ("targets.npz", "joint_targets_0")):
+                path = folder / name
+                for value in (1.0, np.nan, np.inf, -np.inf):
+                    self.assertTrue(path.resolve().is_relative_to(folder.resolve()))
+                    if path.suffix == ".hdf5":
+                        with h5py.File(path, "w") as file:
+                            file[key] = np.array([[0.0, value]], dtype=np.float32)
+                    else:
+                        np.savez(path, joint_targets_0=np.array([[[0.0]], [[value]]], dtype=np.float32))
+                    for flags in (["--write-golden"], ["--output-dir", root], []):
+                        args = parser.parse_args(flags)
+                        self.assertTrue(golden.resolve().is_relative_to(folder.resolve()))
+                        with self.subTest(name=name, value=value, flags=flags), check_common.golden_files(args.write_golden):
+                            error = self.assertRaisesRegex(check_common.CheckFailed, key)
+                            with nullcontext() if value == 1.0 else error:
+                                self.assertEqual(check_common.finish_outputs([name], folder, args), 0)
+                            self.assertEqual(check_common.read_arrays(golden / name)[key].flat[-1], 1.0)
 
     def test_failed_update_preserves_both_originals(self):
         names = ("out.hdf5", "targets.npz")

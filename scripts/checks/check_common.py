@@ -159,9 +159,15 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
         with np.load(path) as data:
-            return {key: data[key] for key in data.files}
-    with h5py.File(path, "r") as file:
-        return {item.name.removeprefix("/"): item[()] for item in datasets(file)}
+            arrays = {key: data[key] for key in data.files}
+    else:
+        with h5py.File(path, "r") as file:
+            arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
+    for key, value in arrays.items():
+        values = np.asarray(value)
+        if values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
+            raise CheckFailed(f"{path}:{key} contains a nonfinite value: {values[~finite][0]}")
+    return arrays
 
 
 def datasets(group: h5py.Group):
@@ -268,6 +274,17 @@ def golden_files(write: bool):
         yield
     finally:
         os.close(directory)
+
+
+def finish_outputs(names: Sequence[str], output: Path, args: argparse.Namespace) -> int:
+    if not args.write_golden and args.output_dir is None:
+        return compare_dirs(names, output, GOLDEN_DIR)
+    for name in names:
+        read_arrays(output / name)
+    if args.write_golden:
+        write_golden(names, output)
+        print(f"[CHECK] wrote {len(names)} golden files")
+    return 0
 
 
 def run_twice(names: Sequence[str], argv: list[str]) -> int:
