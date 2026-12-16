@@ -222,7 +222,7 @@ class ManipulationEnv(ManagerBasedRLEnv):
         self,
         output_dir: str,
         repo_id: str = "local/dataset",
-        fps: int = 30,
+        fps: int | None = None,
         task_name: str = None,
         features: dict = None,
         image_downsample_factor: int | None = None,
@@ -238,7 +238,7 @@ class ManipulationEnv(ManagerBasedRLEnv):
         Args:
             output_dir (str): Directory to save the LeRobot dataset.
             repo_id (str): Repository ID (e.g., "local/dataset_name").
-            fps (int): Frames per second (should match simulation decimation rate).
+            fps (None or int): Frames per second; None uses the control rate (1 / step_dt).
             task_name (None or str): Task description string; defaults to config class name.
             features (None or dict): Feature definitions; None uses default bimanual features.
             image_downsample_factor (None or int): Recorded image resolution is the camera
@@ -250,6 +250,9 @@ class ManipulationEnv(ManagerBasedRLEnv):
         """
         if task_name is None:
             task_name = self.cfg.__class__.__name__.replace("Cfg", "")
+        if fps is None:
+            fps = round(1.0 / self.step_dt)
+        robot_spec = self.cfg._robot_spec
 
         # Direct environment construction can bypass the task factory's resolved settings.
         defaults = get_task_config(None)["rendering"]
@@ -265,7 +268,7 @@ class ManipulationEnv(ManagerBasedRLEnv):
             root=output_dir,
             fps=fps,
             features=features,
-            robot_type="bimanual_yam",
+            robot_type=f"bimanual_{robot_spec.name}",
             task_name=task_name,
             use_videos=True,
             image_writer_processes=0,
@@ -275,7 +278,7 @@ class ManipulationEnv(ManagerBasedRLEnv):
             image_downsample_factor=image_downsample_factor,
             base_width=base_width,
             base_height=base_height,
-            robot_spec=getattr(self.cfg, "_robot_spec", None),
+            robot_spec=robot_spec,
             resume=resume,
         )
 
