@@ -19,7 +19,6 @@ from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 from simscale.configs.loader import deep_merge
 from simscale.objects.physics import existing_physics
 
-from ..bimanual_robot import BimanualRobot
 from ..spec import get_robot
 
 # YAM USD directories.
@@ -114,21 +113,3 @@ def build_articulations(spec) -> dict:
     """``{scene name: ArticulationCfg}`` for both YAM arms."""
     return {name: _arm_articulation(spec, name) for name in spec.articulations}
 
-
-class YamRobot(BimanualRobot):
-    """The YAM bimanual robot: a :class:`BimanualRobot` bound to the YAM hardware spec.
-
-    Defaults the spec to :obj:`ROBOT` (the robot's own defaults), so callers usually
-    construct it with just the scene and grasp target. Pass ``spec`` to bind a task's
-    overridden spec — e.g. so per-task grasp thresholds reach the runtime grasp model.
-    """
-
-    def __init__(self, scene, grasp_target: str = "obj_0", spec=None):
-        """Create the YAM robot model bound to a scene.
-
-        Args:
-            scene (InteractiveScene): The live scene (holds the arms + contact sensors).
-            grasp_target (str): Scene-object name the arms grasp by default (e.g. ``"obj_0"``).
-            spec (RobotSpec | None): The robot spec to bind; ``None`` uses :obj:`ROBOT`.
-        """
-        super().__init__(scene, spec or ROBOT, grasp_target)

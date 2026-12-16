@@ -21,8 +21,9 @@ from simscale.domain_randomization import DomainRandomizationManager
 from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
+from simscale.robot.bimanual_robot import BimanualRobot
 from simscale.robot.spec import get_robot
-from simscale.robot.yam import ROBOT, YamActionLayout, YamRobot
+from simscale.robot.yam import ROBOT
 from simscale.utils.recorders import (
     LeRobotRecorderManager,
     ManualControlRecorderManager,
@@ -484,14 +485,17 @@ class YamBimanualEnv(ManipulationEnv):
         self._discard_first_n_frames = kwargs.get('discard_first_n_frames', 0)
         self._discard_last_n_frames = kwargs.get('discard_last_n_frames', 0)
 
-        # Runtime robot model. Grasp queries go through it: self.robot.is_grasping(),
-        # self.robot.left_arm.is_grasping(), self.robot.<arm>.end_effector.is_grasping(), and
-        # self.robot.is_grasping(target_object="<name>") for other objects. Detection thresholds
-        # are a robot property (configs/robot/yam.yaml grasp:); the default grasp target is the
-        # object the arms grasp (set on cfg._grasp_target in make_task_env, else "obj_0").
+        # Runtime robot model. Joint, body and grasp queries go through it: self.robot.arm(name)
+        # resolves a manipulator's indices by name; self.robot.is_grasping(),
+        # self.robot.left_arm.is_grasping() and self.robot.is_grasping(target_object="<name>")
+        # answer grasp queries. Detection thresholds are a robot property (grasp: in the robot
+        # YAML); the default grasp target is set on cfg._grasp_target in make_task_env.
         grasp_target = getattr(self.cfg, "_grasp_target", "obj_0")
-        self.robot = YamRobot(self.scene, grasp_target=grasp_target,
-                              spec=getattr(self.cfg, "_robot_spec", ROBOT))
+        self.robot = BimanualRobot(self.scene, self.cfg._robot_spec, grasp_target)
+        layout_dim = self.robot.layout.dim
+        if self.action_manager.total_action_dim != layout_dim:
+            raise RuntimeError(f"Action terms give {self.action_manager.total_action_dim} columns, "
+                               f"{self.robot.spec.name} layout expects {layout_dim}")
 
         # Teleoperation-only grasp-preview overlay: a red/green inter-finger beam showing
         # whether closing each gripper would grasp an object. Always on during teleop
@@ -515,8 +519,7 @@ class YamBimanualEnv(ManipulationEnv):
         self.gripper_grasp_clamp_extra = kwargs.get('gripper_grasp_clamp_extra', 0.0075)
         # Per-step [GRIPPER CLAMP] clamp-start/end logs are off unless explicitly enabled.
         self._gripper_clamp_verbose = kwargs.get('gripper_clamp_verbose', False)
-        self._prev_left_grasping = False
-        self._prev_right_grasping = False
+        self._prev_clamping = {name: False for name in self.robot.arms}
         if self.enable_gripper_grasp_clamp:
             print(f"[INFO] Gripper grasp protection enabled (extra closure: {self.gripper_grasp_clamp_extra} m)")
 
@@ -555,13 +558,14 @@ class YamBimanualEnv(ManipulationEnv):
     def step(self, actions):
         """Execute one simulation step.
 
-        Handles gripper grasp protection clamping, right_finger mirroring, and
-        LeRobot frame recording. Task subclasses can override and call
-        super().step(actions) for this base behaviour.
+        Handles gripper grasp protection clamping, mirror-joint driving, and LeRobot frame
+        recording. Task subclasses can override and call super().step(actions) for this
+        base behaviour.
 
         Args:
-            actions (torch.Tensor): float32, shape (num_envs, 14), absolute joint-position
-                targets, format [left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)].
+            actions (torch.Tensor): float32, shape (num_envs, layout.dim), absolute joint-position
+                targets in the robot's :class:`~simscale.robot.manipulator.ActionLayout`, e.g.
+                [left_arm(dof), left_gripper(1), right_arm(dof), right_gripper(1)].
                 May be a CPU tensor or array-like; it is moved to the sim device.
 
         Returns:
@@ -576,59 +580,32 @@ class YamBimanualEnv(ManipulationEnv):
         else:
             actions = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
-        layout = YamActionLayout
-        left_gripper_idx, right_gripper_idx = layout.LEFT_GRIPPER, layout.RIGHT_GRIPPER
-        arm_gripper_joint_idx = layout.ARM_GRIPPER_JOINT_INDEX
-
+        layout = self.robot.layout
         if self.enable_gripper_grasp_clamp:
-            left_arm_ref = self.scene["left_arm"]
-            right_arm_ref = self.scene["right_arm"]
-            left_actual = left_arm_ref.data.joint_pos.torch[:, arm_gripper_joint_idx:arm_gripper_joint_idx + 1]
-            right_actual = right_arm_ref.data.joint_pos.torch[:, arm_gripper_joint_idx:arm_gripper_joint_idx + 1]
+            for name, arm in self.robot.arms.items():
+                arm_grasping = arm.is_grasping()
+                column = layout.gripper_index(name)
+                gripper = arm.gripper
+                # Allow at most clamp_extra of closure beyond the measured jaw, never past closed.
+                limit = arm.gripper_pos() + gripper.closing_sign * self.gripper_grasp_clamp_extra
+                limit = torch.where(gripper.is_closer(limit, gripper.closed),
+                                    torch.full_like(limit, gripper.closed), limit)
+                # Apply the mask on the device; testing .any() in Python would
+                # synchronize CUDA with the host on every control step.
+                clamp = arm_grasping & gripper.is_closer(actions[:, column], limit)
+                if self._gripper_clamp_verbose:
+                    clamping_now = bool(clamp[0])
+                    if clamping_now and not self._prev_clamping[name]:
+                        print(f"[GRIPPER CLAMP] {name}: clamping started (cmd={actions[0, column].item():.4f} "
+                              f"-> {limit[0].item():.4f}, actual={arm.gripper_pos()[0].item():.4f})")
+                    elif not clamping_now and self._prev_clamping[name]:
+                        print(f"[GRIPPER CLAMP] {name}: clamping ended")
+                    self._prev_clamping[name] = clamping_now
+                actions[:, column] = torch.where(clamp, limit, actions[:, column])
 
-            left_grasping, right_grasping = self.robot.is_grasping()
-
-            max_left = torch.clamp(left_actual + self.gripper_grasp_clamp_extra,
-                                   max=self.robot.spec.finger_closed('left'))
-            max_right = torch.clamp(right_actual + self.gripper_grasp_clamp_extra,
-                                    max=self.robot.spec.finger_closed('right'))
-
-            if self._gripper_clamp_verbose:
-                left_clamping_now = bool(left_grasping[0]) and bool(actions[0, left_gripper_idx] > max_left[0, 0])
-                right_clamping_now = bool(right_grasping[0]) and bool(actions[0, right_gripper_idx] > max_right[0, 0])
-                if left_clamping_now and not self._prev_left_grasping:
-                    print(f"[GRIPPER CLAMP] Left arm: clamping started (cmd={actions[0, left_gripper_idx].item():.4f} -> {max_left[0, 0].item():.4f}, actual={left_actual[0, 0].item():.4f})")
-                elif not left_clamping_now and self._prev_left_grasping:
-                    print(f"[GRIPPER CLAMP] Left arm: clamping ended")
-
-                if right_clamping_now and not self._prev_right_grasping:
-                    print(f"[GRIPPER CLAMP] Right arm: clamping started (cmd={actions[0, right_gripper_idx].item():.4f} -> {max_right[0, 0].item():.4f}, actual={right_actual[0, 0].item():.4f})")
-                elif not right_clamping_now and self._prev_right_grasping:
-                    print(f"[GRIPPER CLAMP] Right arm: clamping ended")
-
-                self._prev_left_grasping = left_clamping_now
-                self._prev_right_grasping = right_clamping_now
-
-            # Apply each mask on the device; testing .any() in Python would
-            # synchronize CUDA with the host on every control step.
-            actions[:, left_gripper_idx:left_gripper_idx + 1] = torch.where(
-                left_grasping.unsqueeze(-1) & (actions[:, left_gripper_idx:left_gripper_idx + 1] > max_left),
-                max_left,
-                actions[:, left_gripper_idx:left_gripper_idx + 1]
-            )
-            actions[:, right_gripper_idx:right_gripper_idx + 1] = torch.where(
-                right_grasping.unsqueeze(-1) & (actions[:, right_gripper_idx:right_gripper_idx + 1] > max_right),
-                max_right,
-                actions[:, right_gripper_idx:right_gripper_idx + 1]
-            )
-
-        # The action drives only left_finger; mirror it onto right_finger for both arms.
-        left_arm = self.scene["left_arm"]
-        right_arm = self.scene["right_arm"]
-        left_finger_pos = actions[:, left_gripper_idx:left_gripper_idx + 1]
-        right_finger_pos = actions[:, right_gripper_idx:right_gripper_idx + 1]
-        left_arm.actuators.target_command.set_position_index(value=left_finger_pos.expand(-1, 1), joint_ids=[left_arm.joint_names.index(layout.MIRROR_JOINT)])
-        right_arm.actuators.target_command.set_position_index(value=right_finger_pos.expand(-1, 1), joint_ids=[right_arm.joint_names.index(layout.MIRROR_JOINT)])
+        # The action drives each gripper's command joint; mirror it onto the other jaw joints.
+        for name, arm in self.robot.arms.items():
+            arm.set_mirror_targets(actions[:, layout.gripper_index(name)])
 
         # A LeRobot row represents the policy input and the command chosen from
         # that input: (obs_t, action_t). Record after task-level action processing
