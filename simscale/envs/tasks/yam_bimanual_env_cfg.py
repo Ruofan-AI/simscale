@@ -24,6 +24,7 @@ from isaaclab.utils import configclass
 from isaaclab.managers import DatasetExportMode
 
 from simscale.configs import table_position
+from simscale.envs.actions import HeldJointPositionActionCfg
 from simscale.envs.manipulation_env_cfg import ManipulationEnvCfg
 from simscale.envs.yam_bimanual_scene import YamBimanualSceneCfg
 from simscale.domain_randomization import DomainRandomizationCfg
@@ -190,10 +191,10 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             setattr(self.observations.policy, name, term)
 
         for m in spec.manipulators:
-            setattr(self.actions, f"{m.name}_action", mdp.JointPositionActionCfg(
+            setattr(self.actions, f"{m.name}_action", HeldJointPositionActionCfg(
                 asset_name=m.articulation, joint_names=list(m.arm_joints), preserve_order=True,
                 scale=1.0, use_default_offset=False))
-            setattr(self.actions, f"{m.side}_gripper_action", mdp.JointPositionActionCfg(
+            setattr(self.actions, f"{m.side}_gripper_action", HeldJointPositionActionCfg(
                 asset_name=m.articulation, joint_names=[m.gripper.command_joint], preserve_order=True,
                 scale=1.0, use_default_offset=False))
 
