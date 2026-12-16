@@ -1,14 +1,17 @@
-"""GPU-free tests of the Quest teleop front end: clutch and packet.
+"""GPU-free tests of the Quest teleop front end: clutch, packet, buttons and the recording session.
 
     .venv/bin/python -m unittest discover -s tests -v
 """
 
 import math
+import types
 import unittest
 
 import numpy as np
+import torch
 
 from simscale.teleoperation.quest.clutch import ArmClutch, ControllerSample, Pose
+from simscale.teleoperation.quest.loop import Command, Outcome, Phase, TeleopSession
 from simscale.teleoperation.quest.packet import decode_packet, encode_packet
 
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
@@ -79,6 +82,51 @@ class PacketTest(unittest.TestCase):
     def test_wrong_width_is_rejected(self):
         with self.assertRaises(ValueError):
             decode_packet(np.zeros(20))
+
+
+class FakeRecorder:
+    def __init__(self, env):
+        self.env, self.calls = env, []
+
+    def start_recording(self):
+        self.calls.append("start")
+
+    def save_trajectory(self):
+        self.calls.append("save")
+        self.env.resets += 1
+
+    def reset_task(self):
+        self.calls.append("reset")
+        self.env.resets += 1
+
+    def step(self, actions):
+        self.env.steps += 1
+        self.env.actions.append(actions.clone())
+        done = torch.tensor([self.env.steps in self.env.terminate_at])
+        return None, None, done, torch.tensor([False]), {}
+
+
+def fake_env(success=True, terminate_at=()):
+    env = types.SimpleNamespace(step_dt=0.0, steps=0, resets=0, renders=0, actions=[], terminate_at=set(terminate_at),
+                                robot=types.SimpleNamespace(spec=types.SimpleNamespace(articulations={})))
+    env.termination_manager = types.SimpleNamespace(
+        active_terms=["pot_below_table"], get_term=lambda name: torch.tensor([env.steps in env.terminate_at]))
+    env.get_task_success = lambda: torch.tensor([success])
+    env.get_current_task_info = lambda: {"intermediate_success": {"task_success": success}}
+    env.sim = types.SimpleNamespace(render=lambda: setattr(env, "renders", env.renders + 1))
+    return env
+
+
+class SessionTest(unittest.TestCase):
+    def test_session_state_machine_ignores_out_of_phase_commands(self):
+        env = fake_env()
+        session = TeleopSession(FakeRecorder(env), lambda: True)
+        self.assertIs(session.apply(Command.SAVE), Outcome.IGNORED)
+        self.assertIs(session.apply(Command.START), Outcome.STARTED)
+        self.assertIs(session.apply(Command.START), Outcome.IGNORED)
+        self.assertIs(session.apply(Command.QUIT), Outcome.STOPPED)
+        self.assertIs(session.phase, Phase.STOPPED)
+        self.assertEqual(session.discarded, 1)
 
 
 if __name__ == "__main__":
