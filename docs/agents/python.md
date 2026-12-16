@@ -2,6 +2,8 @@
 
 ## Code and tests
 
+- Put imports at the top of the module. Never import inside a function or class.
+- If a module requires simulator startup, import it at module scope after startup. Protect that import with the simulator shutdown handler.
 - Write each record as a frozen dataclass. Put the value checks that `AGENTS.md` asks for in `__post_init__`. Raise `ValueError` for a bad value.
 - Write an Isaac Lab config as a `configclass`, as the repo does. This is an exception to the immutable-record rule of `AGENTS.md`, because Isaac Lab and the repo change configs after they build them.
 - Write each test as a method of a `unittest.TestCase` subclass.
@@ -28,7 +30,7 @@
 
 - Run the unit tests with unittest discovery on the `tests` folder of the uv project.
 - When the uv project tracks no test file, skip unittest. Write "not run: the uv project tracks no test file" as its result. Otherwise discovery runs the `tests` package of a dependency.
-- Run Ruff with only its `E9` and `F` rules on each tracked Python file. Add no finding that the base commit does not have. To count the findings of the base commit, run Ruff on the text of each file at that commit.
+- Run Ruff with only `E9`, `F`, `E402`, and `PLC0415` on each tracked Python file. Add no finding that the base commit does not have. To count the findings of the base commit, run Ruff on the text of each file at that commit.
 - Run each check except Ruff through `uv run` with its `--locked` option. Without it, `uv run` can update an out-of-date `uv.lock` and report no error.
 - Ruff is not a project dependency. Run Ruff 0.17.7 as a `uv` tool.
 - Check that each run imports the code of your checkout. The editable install of a project environment can point at another checkout. When it does, put the package folders of your checkout first on the import path.
