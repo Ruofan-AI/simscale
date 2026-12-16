@@ -1,0 +1,86 @@
+{
+  "version": "local-posture-direction-torque-v1",
+  "side": "left",
+  "model_sha256": "c3c17d102cf5d7adb13b34a55fbd9a3fc2c424722080ad31328f1c638e1f7a4f",
+  "coefficients_nm": [
+    [
+      -0.6816260341418909,
+      -0.7477165315759948,
+      -0.48772826885410303
+    ],
+    [
+      -0.33657819187844484,
+      -0.331534947506062,
+      -0.2136315377782668
+    ],
+    [
+      -0.04299024224501128,
+      -0.05861689324380124,
+      -0.3721299680321089
+    ],
+    [
+      0.24244946325939756,
+      0.2961937374786672,
+      -0.5463183916973869
+    ],
+    [
+      0.006636537480109751,
+      0.011435697927290118,
+      -0.025708536692562192
+    ],
+    [
+      0.11453854924448696,
+      -0.027481468985276973,
+      -0.12037024166148105
+    ],
+    [
+      -0.1461635668560981,
+      -0.03835320515244731,
+      -0.10736833211190627
+    ]
+  ],
+  "caps_nm": [
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "anchor_rad": [
+    0.0,
+    -0.08726646259971647,
+    0.0,
+    0.2181661564992912,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "posture_axis_rad": [
+    -0.08726646259971647,
+    -0.17453292519943292,
+    0.08726646259971647,
+    0.2181661564992912,
+    -0.08726646259971647,
+    0.08726646259971647,
+    0.08726646259971647
+  ],
+  "fit_waypoints": [
+    2,
+    4
+  ],
+  "holdout_waypoints": [
+    6,
+    8
+  ],
+  "corrected_recording_used_for_fit": false,
+  "training_rms_nm": 0.09473075929444409,
+  "sources": {
+    "comparison.json": "68776b0a36739848fddf81c232c905f3dfe289c5e9c79ce5914221d296ae7fff",
+    "command.jsonl": "27c9d6aea69898b3752dcd174da8750fc4735b86d9ce1868f79c5dac1785ed49"
+  },
+  "interpretation": "Bounded local external torque residual with posture and approach memory; not a uniquely identified friction, mass, or encoder model.",
+  "validation": "Baseline later arrivals and every corrected arrival withheld. Same two postures: no claim of generalization to new workspace or loads.",
+  "equilibrium_approximation": "Residual torque = nominal wire Kp * (physical angle - nominal simulated angle), from baseline training endpoints only."
+}
