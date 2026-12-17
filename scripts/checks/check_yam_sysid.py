@@ -12,6 +12,8 @@ from unittest.mock import patch
 import check_common
 import h5py
 import numpy as np
+import torch
+from isaaclab.utils.seed import configure_seed
 
 RECORDING = check_common.GOLDEN_DIR / "yam_replay.hdf5"
 OUTPUT_NAMES = ("yam_sysid.npz",)
@@ -75,10 +77,9 @@ if __name__ == "__main__":
         with nullcontext() if args.output_dir else check_common.golden_files(write=False):
             raise SystemExit(check_fits(args))
 
-    sys.path.insert(0, str(check_common.REPO_ROOT / "scripts"))
-    import fit_sim_gains_isaaclab as fitter
-    import torch
     from simscale.envs.launcher import launch_app
+    with patch.object(sys, "path", [str(check_common.REPO_ROOT / "scripts"), *sys.path]):
+        import fit_sim_gains_isaaclab as fitter
 
     path = args.output_dir.parent / f"{args.side}.npz"
     base = [fitter.__file__, "--headless", "--device", "cpu", "--camera_renderer", "isaac_rtx",
@@ -91,7 +92,6 @@ if __name__ == "__main__":
         app = launch_app(fit_args)
     exit_code = 1
     try:
-        from isaaclab.utils.seed import configure_seed
         from pxr import Usd, UsdGeom
         from simscale.sysid.isaaclab import ArmRollout
 

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import check_common
 import numpy as np
+import torch
+from isaaclab.utils.math import quat_apply
 
 OUTPUT_NAMES = ("yam_viewports.npz",)
 SCENE = "/World/envs/env_0"
@@ -160,17 +162,15 @@ if __name__ == "__main__":
         if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
             parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
         args.output_dir.mkdir(parents=True)
-    import torch
     from simscale.envs.launcher import add_simulation_args, launch_app
+    from simscale.teleoperation.portal_server import apply_teleop_render_optimizations
+    from simscale.utils.perception import setup_real_camera_viewports_from_scene
     add_simulation_args(parser)
     app = launch_app(parser.parse_args(["--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx"]))
     try:
         import omni.usd
-        from isaaclab.utils.math import quat_apply
         from pxr import Usd, UsdGeom, UsdShade
         from simscale.domain_randomization import events
-        from simscale.teleoperation.portal_server import apply_teleop_render_optimizations
-        from simscale.utils.perception import setup_real_camera_viewports_from_scene
         from simscale.utils.task_creation import create_task_environment
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
         check_viewports()
