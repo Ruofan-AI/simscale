@@ -40,13 +40,14 @@ def check_beams(env, expected_m: np.ndarray) -> None:
                 or sources[0].GetNumTimeSamples() or not isinstance(value := sources[0].Get(time), float)):
             raise check_common.CheckFailed(f"Expected one constant float for {port}, found {sources}")
         return value
-    def visible(image):
-        return image and image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render", time) != "invisible"
+    def one_visible(images, description):
+        visible = [image for image in images if image and image.ComputePurpose() in ("default", "render")
+                   and image.ComputeEffectiveVisibility("render", time) != "invisible"]
+        if len(visible) != 1:
+            raise check_common.CheckFailed(f"Expected one visible {description}, found {len(visible)}: {visible}")
+        return visible[0]
     time = Usd.TimeCode(omni.usd.get_context().get_timeline().get_current_time() * env.sim.stage.GetTimeCodesPerSecond())
-    groups = [g for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam") and visible(g := UsdGeom.PointInstancer(p))]
-    if len(groups) != 1:
-        raise check_common.CheckFailed(f"Expected one visible grasp beam group, found {len(groups)}")
-    beams = groups[0]
+    beams = one_visible((UsdGeom.PointInstancer(p) for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam")), "grasp beam group")
     indices, targets = beams.GetProtoIndicesAttr().Get(time), beams.GetPrototypesRel().GetTargets()
     if indices is None or len(indices) != 2 or not all(0 <= i < len(targets) for i in indices):
         raise check_common.CheckFailed(f"Invalid beam prototypes: {indices=}, {targets=}")
@@ -58,10 +59,10 @@ def check_beams(env, expected_m: np.ndarray) -> None:
     actual_m = np.empty_like(expected_m, dtype=float)
     for row_m, i, transform, scale in zip(actual_m, indices, transforms, scales, strict=True):
         root = env.sim.stage.GetPrimAtPath(targets[i])
-        cylinders = [c for p in Usd.PrimRange(root) if visible(c := UsdGeom.Cylinder(p))]
-        if len(cylinders) != 1:
-            raise check_common.CheckFailed(f"Expected one visible cylinder under {root}, found {cylinders}")
-        cylinder = cylinders[0]
+        rotation = np.asarray(transform)[:3, :3] / scale[:, None]
+        if not np.allclose(rotation @ rotation.T, np.eye(3), rtol=0, atol=4 * np.finfo(np.float16).eps):
+            raise check_common.CheckFailed(f"{root}: distorted grasp beam orientation: {rotation=}")
+        cylinder = one_visible(map(UsdGeom.Cylinder, Usd.PrimRange(root)), f"cylinder under {root}")
         local, _ = UsdGeom.XformCache(time).ComputeRelativeTransform(cylinder.GetPrim(), root.GetParent())
         matrix = (posed := local * transform) * beams.ComputeLocalToWorldTransform(time)
         shader = UsdShade.MaterialBindingAPI(cylinder.GetPrim()).ComputeBoundMaterial()[0].ComputeSurfaceSource()[0]
@@ -122,7 +123,6 @@ def changed_prims() -> dict[str, np.ndarray]:
                 for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "outputs:", "material:binding"))}
     def measure(paths, owner, name):
         operation = getattr(owner, name)
-
         def measured(*args):
             before = material_state()
             result = operation(*args)
