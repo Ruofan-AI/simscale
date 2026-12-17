@@ -116,10 +116,10 @@ def check_viewports() -> None:
 
 def changed_prims() -> dict[str, np.ndarray]:
     def material_state():
-        return {prop.GetPath(): prop.GetTargets() if isinstance(prop, Usd.Relationship) else prop.Get()
+        return {prop.GetPath(): prop.GetTargets() if isinstance(prop, Usd.Relationship) else
+                (prop.Get(), tuple(prop.GetConnections()), tuple((time, prop.Get(time)) for time in prop.GetTimeSamples()))
                 for root in ROOTS for prim in Usd.PrimRange(env.sim.stage.GetPrimAtPath(root))
-                for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "material:binding"))}
-
+                for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "outputs:", "material:binding"))}
     def measure(paths, owner, name):
         operation = getattr(owner, name)
 
