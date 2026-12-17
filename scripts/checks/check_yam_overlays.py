@@ -24,7 +24,7 @@ ASSETS = MappingProxyType({
 })
 
 
-def check_png(path: Path) -> None:
+def check_png(path: Path) -> np.ndarray:
     with Image.open(path) as image:
         if image.format != "PNG" or image.mode != "RGB" or image.size != (64, 64):
             raise check_common.CheckFailed(
@@ -32,6 +32,7 @@ def check_png(path: Path) -> None:
             )
         if image.getbbox() is None:
             raise check_common.CheckFailed(f"{path}: all pixels are black")
+        return np.array(image)
 
 
 @contextmanager
@@ -62,13 +63,13 @@ def rendered_frames():
 
 
 @contextmanager
-def checked_steps(owner, expected_steps: int, *, captures: int = 0):
+def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
     print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
     print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
     configure_seed(0)
-    create_env = owner.create_task_environment
+    create_env = task_creation.create_task_environment
     steps = 0
-    saved = 0
+    saved: list[np.ndarray] = []
 
     def checked_environment(**kwargs):
         env = create_env(seed=0, **kwargs)
@@ -80,14 +81,16 @@ def checked_steps(owner, expected_steps: int, *, captures: int = 0):
         frame_times_s, now_s = patches.enter_context(rendered_frames())
 
         def checked_save(image, path, *args, **kwargs):
-            nonlocal saved
+            index = len(saved)
+            if index >= len(captures) or Path(path) != captures[index]:
+                raise check_common.CheckFailed(f"Capture {index}: unexpected destination {path}")
             top = cameras["top_camera"]
             if top._render_data.render_product.path not in frame_times_s:
-                raise check_common.CheckFailed(f"Capture {saved}: top camera did not render after step {steps}")
+                raise check_common.CheckFailed(f"Capture {index}: top camera did not render after step {steps}")
             pixels = top.data.output["rgb"].torch[0, ..., :3].cpu().numpy().copy()
-            np.testing.assert_array_equal(np.asarray(image), pixels, err_msg=f"Top camera capture {saved}")
+            np.testing.assert_array_equal(np.asarray(image), pixels, err_msg=f"Top camera capture {index}")
             save(image, path, *args, **kwargs)
-            saved += 1
+            saved.append(pixels)
             frame_times_s.clear()
 
         def checked_step(actions):
@@ -112,28 +115,31 @@ def checked_steps(owner, expected_steps: int, *, captures: int = 0):
         patches.enter_context(patch.object(env, "step", checked_step))
         return env
 
-    with ExitStack() as patches, patch.object(owner, "create_task_environment", checked_environment):
-        yield
+    with ExitStack() as patches, patch.object(task_creation, "create_task_environment", checked_environment):
+        yield saved
     if steps != expected_steps:
         raise check_common.CheckFailed(f"Expected {expected_steps} steps, found {steps}")
-    if saved != captures:
-        raise check_common.CheckFailed(f"Expected {captures} top camera captures, found {saved}")
+    if len(saved) != len(captures):
+        raise check_common.CheckFailed(f"Expected {len(captures)} top camera captures, found {len(saved)}")
 
 
 def run(directory: Path, output: Path) -> None:
     cfg = PlacementCaptureCfg(num_episodes=50, base_seed=0, device="cpu", camera_width=64, camera_height=64,
                               camera_renderer="isaac_rtx")
-    with checked_steps(task_creation, cfg.num_episodes * cfg.stabilization_steps, captures=cfg.num_episodes):
+    paths = tuple(directory / f"top_camera/episode_{i:03d}.png" for i in range(cfg.num_episodes))
+    with checked_steps(cfg.num_episodes * cfg.stabilization_steps, captures=paths) as saved:
         capture_placements(TASK, ASSETS.copy(), directory, cfg)
 
     episodes = json.loads((directory / "manifest.json").read_text())["episodes"]
     if len(episodes) != cfg.num_episodes:
         raise check_common.CheckFailed(f"Expected {cfg.num_episodes} episodes, found {len(episodes)}")
     for index, episode in enumerate(episodes):
-        path = f"top_camera/episode_{index:03d}.png"
-        if (episode["episode_index"], episode["seed"], episode["image"]) != (index, cfg.base_seed + index, path):
+        path = paths[index]
+        if (episode["episode_index"], episode["seed"], episode["image"]) != (
+            index, cfg.base_seed + index, str(path.relative_to(directory))
+        ):
             raise check_common.CheckFailed(f"Unexpected entry for episode {index}: {episode}")
-        check_png(directory / path)
+        np.testing.assert_array_equal(check_png(path), saved[index], err_msg=str(path))
 
     arrays = {}
     for role in ASSETS:
