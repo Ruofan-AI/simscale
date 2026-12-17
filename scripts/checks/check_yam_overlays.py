@@ -100,8 +100,8 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...], warmup_ste
             index = len(saved)
             if index >= len(captures) or Path(path) != captures[index]:
                 raise check_common.CheckFailed(f"Capture {index}: unexpected destination {path}")
-            if top._render_data.render_product.path not in frame_times_s:
-                raise check_common.CheckFailed(f"Capture {index}: top camera did not render after step {steps}")
+            np.testing.assert_equal(frame_times_s.get(top._render_data.render_product.path), now_s(),
+                                    err_msg=f"Capture {index}: top camera render time in seconds")
             capture = snapshot()
             np.testing.assert_array_equal(np.asarray(image), capture.pixels, err_msg=f"Top camera capture {index}")
             save(image, path, *args, **kwargs)
