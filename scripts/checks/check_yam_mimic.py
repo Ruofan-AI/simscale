@@ -213,7 +213,8 @@ if __name__ == "__main__":
             create_env = module.create_task_environment
 
             def checked_environment(**kwargs):
-                kwargs.setdefault("seed", module.args.seed)
+                if args.operation in (Operation.GENERATE, Operation.IK):
+                    kwargs.setdefault("seed", module.args.seed)
                 env = create_env(disable_default_recorder=args.operation is not Operation.GENERATE, **kwargs)
                 if args.operation is Operation.GENERATE:
                     env.cfg.datagen_config.max_num_failures = 11
