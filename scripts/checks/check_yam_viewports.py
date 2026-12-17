@@ -37,35 +37,37 @@ def check_beams(env, expected_m: np.ndarray) -> None:
     def scalar(port):
         sources = port.GetValueProducingAttributes()
         if (len(sources) != 1 or not UsdShade.Input.IsInput(sources[0]) or sources[0].GetConnections()
-                or sources[0].GetNumTimeSamples() or not isinstance(value := sources[0].Get(), float)):
+                or sources[0].GetNumTimeSamples() or not isinstance(value := sources[0].Get(time), float)):
             raise check_common.CheckFailed(f"Expected one constant float for {port}, found {sources}")
         return value
-
     def visible(image):
-        return image and image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render") != "invisible"
-
+        return image and image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render", time) != "invisible"
+    time = Usd.TimeCode(omni.usd.get_context().get_timeline().get_current_time() * env.sim.stage.GetTimeCodesPerSecond())
     groups = [g for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam") and visible(g := UsdGeom.PointInstancer(p))]
     if len(groups) != 1:
         raise check_common.CheckFailed(f"Expected one visible grasp beam group, found {len(groups)}")
-    beams, time = groups[0], Usd.TimeCode.Default()
-    scales, mask = np.array(beams.GetScalesAttr().Get(), copy=True), beams.ComputeMaskAtTime(time)
-    indices, transforms = beams.GetProtoIndicesAttr().Get(), beams.ComputeInstanceTransformsAtTime(time, time, beams.ExcludeProtoXform)
-    if ((shape := np.shape(beams.GetPositionsAttr().Get())) != (2, 3) or scales.shape != (2, 3)
-            or len(indices) != 2 or len(transforms) != 2 or not (np.isfinite(scales) & (scales > 0)).all() or not all(mask)):
+    beams = groups[0]
+    indices, targets = beams.GetProtoIndicesAttr().Get(time), beams.GetPrototypesRel().GetTargets()
+    if indices is None or len(indices) != 2 or not all(0 <= i < len(targets) for i in indices):
+        raise check_common.CheckFailed(f"Invalid beam prototypes: {indices=}, {targets=}")
+    scales, mask = np.array(beams.GetScalesAttr().Get(time), copy=True), beams.ComputeMaskAtTime(time)
+    transforms = beams.ComputeInstanceTransformsAtTime(time, time, beams.ExcludeProtoXform)
+    if ((shape := np.shape(beams.GetPositionsAttr().Get(time))) != (2, 3) or scales.shape != (2, 3)
+            or len(transforms) != 2 or not (np.isfinite(scales) & (scales > 0)).all() or not all(mask)):
         raise check_common.CheckFailed(f"Invalid beams: {shape=}, {indices=}, {scales=}, {len(transforms)=}, {mask=}")
     actual_m = np.empty_like(expected_m, dtype=float)
     for row_m, i, transform, scale in zip(actual_m, indices, transforms, scales, strict=True):
-        root = env.sim.stage.GetPrimAtPath(beams.GetPrototypesRel().GetTargets()[i])
+        root = env.sim.stage.GetPrimAtPath(targets[i])
         cylinders = [c for p in Usd.PrimRange(root) if visible(c := UsdGeom.Cylinder(p))]
         if len(cylinders) != 1:
             raise check_common.CheckFailed(f"Expected one visible cylinder under {root}, found {cylinders}")
         cylinder = cylinders[0]
-        local, _ = UsdGeom.XformCache().ComputeRelativeTransform(cylinder.GetPrim(), root.GetParent())
+        local, _ = UsdGeom.XformCache(time).ComputeRelativeTransform(cylinder.GetPrim(), root.GetParent())
         matrix = (posed := local * transform) * beams.ComputeLocalToWorldTransform(time)
         shader = UsdShade.MaterialBindingAPI(cylinder.GetPrim()).ComputeBoundMaterial()[0].ComputeSurfaceSource()[0]
         opacity = scalar(shader.GetInput("opacity"))
         cutoff = scalar(threshold) if (threshold := shader.GetInput("opacityThreshold")) else 0.0
-        height_m, radius_m, axis = cylinder.GetHeightAttr().Get(), cylinder.GetRadiusAttr().Get(), cylinder.GetAxisAttr().Get()
+        height_m, radius_m, axis = cylinder.GetHeightAttr().Get(time), cylinder.GetRadiusAttr().Get(time), cylinder.GetAxisAttr().Get(time)
         sizes = np.linalg.norm(np.asarray(local)[:3, :3] * scale, axis=1)
         sx, sy, sz = (sizes[j] * (matrix.GetRow3(j).GetLength() / n if (n := posed.GetRow3(j).GetLength()) else 0) for j in range(3))
         if (not all(0 < value < np.inf for value in (height_m, radius_m, abs(matrix.GetDeterminant())))
@@ -158,20 +160,18 @@ if __name__ == "__main__":
         if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
             parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
         args.output_dir.mkdir(parents=True)
-
     import torch
     from simscale.envs.launcher import add_simulation_args, launch_app
-
     add_simulation_args(parser)
     app = launch_app(parser.parse_args(["--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx"]))
     try:
+        import omni.usd
         from isaaclab.utils.math import quat_apply
         from pxr import Usd, UsdGeom, UsdShade
         from simscale.domain_randomization import events
         from simscale.teleoperation.portal_server import apply_teleop_render_optimizations
         from simscale.utils.perception import setup_real_camera_viewports_from_scene
         from simscale.utils.task_creation import create_task_environment
-
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
         check_viewports()
         with tempfile.TemporaryDirectory() as temporary:
