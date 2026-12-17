@@ -19,7 +19,6 @@ from isaaclab.utils.seed import configure_seed
 from PIL import Image
 
 OUTPUT_NAMES = ("yam_overlays.npz",)
-TASK = "PutPotOnCooktop-v0"
 ASSETS = MappingProxyType({
     "pot": check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000",
     "cooktop": check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000",
@@ -55,11 +54,9 @@ def rendered_frames(patches: ExitStack):
         return Fraction(*interface.get_rational_time_of_simulation(context.get_stage_id(), 0))
 
     def on_frame(event):
-        path, numerator, denominator = interface.parse_rendered_simulation_event(
-            event["product_path_handle"], event["results"]
-        )[:3]
-        if denominator > 0:
-            frame_times_s[path] = Fraction(numerator, denominator)
+        path, num, den = interface.parse_rendered_simulation_event(event["product_path_handle"], event["results"])[:3]
+        if den > 0:
+            frame_times_s[path] = Fraction(num, den)
 
     observer = get_eventdispatcher().observe_event(
         observer_name="check_yam_overlays",
@@ -93,8 +90,7 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...], warmup_ste
 
         def snapshot() -> Capture:
             pixels = top.data.output["rgb"].torch[0, ..., :3].cpu().numpy().copy()
-            poses_xyz_m_xyzw = torch.stack([env.scene[role].data.root_pose_w.torch[0] for role in ASSETS])
-            return Capture(pixels, poses_xyz_m_xyzw)
+            return Capture(pixels, torch.stack([env.scene[role].data.root_pose_w.torch[0] for role in ASSETS]))
 
         def checked_save(image, path, *args, **kwargs):
             index = len(saved)
@@ -122,6 +118,8 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...], warmup_ste
                     raise check_common.CheckFailed(f"Step {steps}: {name} frame {before[name]} to {after}")
             steps += 1
             if steps == warmup_steps:
+                reset.assert_called_once_with(seed=0)
+                patches.callback(reset.assert_called_once)
                 saved.append(snapshot())
             frame_times_s.clear()
             return result
@@ -129,6 +127,8 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...], warmup_ste
         if warmup_steps is None:
             save = Image.Image.save
             patches.enter_context(patch.object(Image.Image, "save", checked_save))
+        else:
+            reset = patches.enter_context(patch.object(env, "reset", wraps=env.reset))
         patches.enter_context(patch.object(env, "step", checked_step))
         return env
 
@@ -146,7 +146,7 @@ def run(directory: Path, output: Path) -> None:
                               camera_renderer="isaac_rtx")
     paths = tuple(directory / f"top_camera/episode_{i:03d}.png" for i in range(cfg.num_episodes))
     with checked_steps(cfg.num_episodes * cfg.stabilization_steps, captures=paths) as saved:
-        capture_placements(TASK, ASSETS.copy(), directory, cfg)
+        capture_placements("PutPotOnCooktop-v0", ASSETS.copy(), directory, cfg)
 
     episodes = json.loads((directory / "manifest.json").read_text())["episodes"]
     np.testing.assert_equal(len(episodes), cfg.num_episodes, err_msg="Manifest episode count")
