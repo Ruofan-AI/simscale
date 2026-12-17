@@ -14,58 +14,68 @@ OUTPUT_NAMES = ("yam_viewports.npz",)
 SCENE = "/World/envs/env_0"
 ROOTS = (f"{SCENE}/LeftArm", f"{SCENE}/RightArm")
 CAMERAS = (f"{SCENE}/TopCamera", *(f"{root}/arm/link_6/wrist_camera" for root in ROOTS))
-OBJECTS = check_common.REPO_ROOT / "objects"
 YAW_STEP_RAD = 0.02
 TIPS_M = (("left_finger", (-0.0908, 0.025, -0.045)), ("right_finger", (-0.025, -0.0907, -0.045)))
 
 
 def pot_environment(mode: str, **kwargs):
-    assets = {"pot": str(OBJECTS / "Pot_eval/cooking_pot_000000"),
-              "cooktop": str(OBJECTS / "Cooktop_eval/induction_cooktop_000000")}
-    return create_task_environment(task_name="PutPotOnCooktop-v0", assets_instance_paths=assets,
-                                   mode=mode, device="cpu", seed=0, init_joint_pos_randomization=0.0,
-                                   disable_default_recorder=True, **kwargs)
+    assets = {"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
+              "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")}
+    return create_task_environment(task_name="PutPotOnCooktop-v0", assets_instance_paths=assets, mode=mode, device="cpu",
+                                   seed=0, init_joint_pos_randomization=0.0, disable_default_recorder=True, **kwargs)
 
 
-def gripper_centers_m(arms) -> np.ndarray:
+def gripper_beams_m(arms) -> np.ndarray:
     def tip_m(arm, name, local_m):
         pose = arm.data.body_link_pose_w.torch[0, arm.data.body_names.index(name)].clone()
         return pose[:3] + quat_apply(pose[3:], pose.new_tensor(local_m))
+    left, right = (torch.stack([tip_m(arm, *tip) for arm in arms]) for tip in TIPS_M)
+    return torch.column_stack(((left + right) * 0.5, torch.linalg.norm(right - left, dim=1))).numpy()
 
-    return torch.stack([sum(tip_m(arm, *tip) for tip in TIPS_M) * 0.5 for arm in arms]).numpy()
 
+def check_beams(env, expected_m: np.ndarray) -> None:
+    def scalar(port):
+        sources = port.GetValueProducingAttributes()
+        if (len(sources) != 1 or not UsdShade.Input.IsInput(sources[0]) or sources[0].GetConnections()
+                or sources[0].GetNumTimeSamples() or not isinstance(value := sources[0].Get(), float)):
+            raise check_common.CheckFailed(f"Expected one constant float for {port}, found {sources}")
+        return value
 
-def check_beams(env, centers_m: np.ndarray) -> None:
-    groups = [UsdGeom.PointInstancer(p) for p in env.sim.stage.Traverse() if p.IsA(UsdGeom.PointInstancer)
-              and p.GetName().startswith("GraspBeam") and UsdGeom.Imageable(p).ComputeVisibility() != UsdGeom.Tokens.invisible]
+    def visible(image):
+        return image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render") != "invisible"
+
+    groups = [g for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam")
+              and (g := UsdGeom.PointInstancer(p)) and visible(g)]
     if len(groups) != 1:
         raise check_common.CheckFailed(f"Expected one visible grasp beam group, found {len(groups)}")
     beams, time = groups[0], Usd.TimeCode.Default()
     scales = np.array(beams.GetScalesAttr().Get(), copy=True)
     shape, mask = np.shape(beams.GetPositionsAttr().Get()), beams.ComputeMaskAtTime(time)
-    indices, transforms = beams.GetProtoIndicesAttr().Get(), beams.ComputeInstanceTransformsAtTime(time, time)
+    indices, transforms = beams.GetProtoIndicesAttr().Get(), beams.ComputeInstanceTransformsAtTime(time, time, beams.ExcludeProtoXform)
     if (shape != (2, 3) or scales.shape != (2, 3) or len(indices) != 2 or len(transforms) != 2
             or not (np.isfinite(scales) & (scales > 0)).all() or not all(mask)):
         raise check_common.CheckFailed(f"Invalid beams: {shape=}, {indices=}, {scales=}, {len(transforms)=}, {mask=}")
-    positions_m = []
-    for i, transform in zip(indices, transforms, strict=True):
+    actual_m = []
+    for i, transform, scale in zip(indices, transforms, scales, strict=True):
         root = env.sim.stage.GetPrimAtPath(beams.GetPrototypesRel().GetTargets()[i])
-        cylinders = [(p, c.GetHeightAttr().Get(), c.GetRadiusAttr().Get()) for p in Usd.PrimRange(root)
-                     if (c := UsdGeom.Cylinder(p)) and c.ComputeVisibility() != UsdGeom.Tokens.invisible]
-        if len(cylinders) != 1 or not all(0 < size_m < np.inf for size_m in cylinders[0][1:]):
-            raise check_common.CheckFailed(f"Expected one visible cylinder under {root}, found (prim, height_m, radius_m) {cylinders}")
-        cylinder, _, _ = cylinders[0]
-        local, _ = UsdGeom.XformCache().ComputeRelativeTransform(cylinder, root)
-        matrix = local * transform * beams.ComputeLocalToWorldTransform(time)
-        material, _ = UsdShade.MaterialBindingAPI(cylinder).ComputeBoundMaterial()
-        shader = material.ComputeSurfaceSource()[0]
-        opacity = shader.GetInput("opacity").Get()
-        cutoff = threshold.Get() if (threshold := shader.GetInput("opacityThreshold")) else 0.0
-        if not 0 < abs(matrix.GetDeterminant()) < np.inf or not 0 < opacity <= 1 or not 0 <= cutoff <= opacity:
-            raise check_common.CheckFailed(f"Invalid beam under {root}: {matrix=}, {opacity=}, {cutoff=}")
-        positions_m.append(matrix.ExtractTranslation())
-    if not any(np.array_equal(order, centers_m) for order in (positions_m, positions_m[::-1])):
-        raise check_common.CheckFailed(f"Beam positions {positions_m} differ from gripper centers {centers_m} m")
+        cylinders = [c for p in Usd.PrimRange(root) if (c := UsdGeom.Cylinder(p)) and visible(c)]
+        if len(cylinders) != 1:
+            raise check_common.CheckFailed(f"Expected one visible cylinder under {root}, found {cylinders}")
+        cylinder = cylinders[0]
+        local, _ = UsdGeom.XformCache().ComputeRelativeTransform(cylinder.GetPrim(), root.GetParent())
+        matrix = (posed := local * transform) * beams.ComputeLocalToWorldTransform(time)
+        shader = UsdShade.MaterialBindingAPI(cylinder.GetPrim()).ComputeBoundMaterial()[0].ComputeSurfaceSource()[0]
+        opacity = scalar(shader.GetInput("opacity"))
+        cutoff = scalar(threshold) if (threshold := shader.GetInput("opacityThreshold")) else 0.0
+        height_m, radius_m, axis = cylinder.GetHeightAttr().Get(), cylinder.GetRadiusAttr().Get(), cylinder.GetAxisAttr().Get()
+        sizes = np.linalg.norm(np.asarray(local)[:3, :3] * scale, axis=1)
+        sx, sy, sz = (sizes[j] * (matrix.GetRow3(j).GetLength() / n if (n := posed.GetRow3(j).GetLength()) else 0) for j in range(3))
+        if (not all(0 < value < np.inf for value in (height_m, radius_m, abs(matrix.GetDeterminant())))
+                or axis != "Z" or sx != sy or not 0 < opacity <= 1 or not 0 <= cutoff <= opacity):
+            raise check_common.CheckFailed(f"{root}: {axis=}, {sx=}, {sy=}, {matrix=}, {height_m=}, {radius_m=}, {opacity=}, {cutoff=}")
+        actual_m.append((*matrix.ExtractTranslation(), height_m * sz))
+    if not any(np.array_equal(order, expected_m) for order in (actual_m, actual_m[::-1])):
+        raise check_common.CheckFailed(f"Beam centers and lengths {actual_m} differ from expected {expected_m} m")
 
 
 def check_viewports() -> None:
@@ -82,13 +92,12 @@ def check_viewports() -> None:
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
         arms = (env.scene["left_arm"], env.scene["right_arm"])
         targets_rad_m = torch.stack([arm.data.joint_pos.torch[:, :7].clone() for arm in arms], dim=1)
-        centers_m = [gripper_centers_m(arms)]
-        env.sim.add_render_callback("gripper_centers", lambda _: centers_m.append(gripper_centers_m(arms)), order=1)
-        stack.callback(env.sim.remove_render_callback, "gripper_centers")
+        beams_m = [gripper_beams_m(arms)]
+        env.sim.add_render_callback("gripper_beams", lambda _: beams_m.append(gripper_beams_m(arms)), order=1)
+        stack.callback(env.sim.remove_render_callback, "gripper_beams")
         for step in range(3):
             targets_rad_m[:, :, 0] += YAW_STEP_RAD
-            previous_m = centers_m[-1]
-            centers_m.clear()
+            previous_m, beams_m = beams_m[-1], []
             before = [window.viewport_api.frame_info["frame_number"] for window in windows]
             env.step(targets_rad_m.flatten(1).clone())
             for camera, window, frame in zip(CAMERAS, windows, before, strict=True):
@@ -97,26 +106,25 @@ def check_viewports() -> None:
                     raise check_common.CheckFailed(f"Expected camera {camera}, found {api.camera_path}")
                 if (after := api.frame_info["frame_number"]) <= frame:
                     raise check_common.CheckFailed(f"Step {step}: {camera} frame {frame} to {after}")
-            if not centers_m or (centers_m[-1] == previous_m).all(axis=1).any():
-                raise check_common.CheckFailed(f"Step {step}: expected new positions for both grippers, got {centers_m}")
-            check_beams(env, centers_m[-1])
+            if not beams_m or (beams_m[-1][:, :3] == previous_m[:, :3]).all(axis=1).any():
+                raise check_common.CheckFailed(f"Step {step}: expected new positions for both grippers, got {beams_m}")
+            check_beams(env, beams_m[-1])
         print("[CHECK] Three camera viewports advanced and each gripper had one beam in all three steps")
 
 
-def material_state(stage):
-    return {prop.GetPath(): prop.GetTargets() if isinstance(prop, Usd.Relationship) else prop.Get()
-            for root in ROOTS for prim in Usd.PrimRange(stage.GetPrimAtPath(root))
-            for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "material:binding"))}
-
-
 def changed_prims() -> dict[str, np.ndarray]:
+    def material_state():
+        return {prop.GetPath(): prop.GetTargets() if isinstance(prop, Usd.Relationship) else prop.Get()
+                for root in ROOTS for prim in Usd.PrimRange(env.sim.stage.GetPrimAtPath(root))
+                for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "material:binding"))}
+
     def measure(paths, owner, name):
         operation = getattr(owner, name)
 
         def measured(*args):
-            before = material_state(env.sim.stage)
+            before = material_state()
             result = operation(*args)
-            after = material_state(env.sim.stage)
+            after = material_state()
             paths.update(str(p.GetPrimPath()) for p in before.keys() | after.keys() if before.get(p) != after.get(p))
             return result
         return patch.object(owner, name, measured)
@@ -156,7 +164,6 @@ if __name__ == "__main__":
 
     add_simulation_args(parser)
     app = launch_app(parser.parse_args(["--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx"]))
-    exit_code = 1
     try:
         from isaaclab.utils.math import quat_apply
         from pxr import Usd, UsdGeom, UsdShade
@@ -174,7 +181,7 @@ if __name__ == "__main__":
                 exit_code = check_common.finish_outputs(OUTPUT_NAMES, output, args)
     finally:
         if sys.exception() is not None:
-            traceback.print_exc()
             exit_code = 1
+            traceback.print_exc()
         app.close(exit_code)
     raise SystemExit(exit_code)

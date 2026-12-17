@@ -5,7 +5,7 @@ import sys
 import tempfile
 import traceback
 from contextlib import nullcontext
-from enum import Enum
+from enum import IntEnum
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,11 +18,7 @@ OUTPUT_NAMES = ("yam_sysid.npz",)
 CONTROL_HZ = 30
 LIFT_START = 8 * CONTROL_HZ
 LIFT_SAMPLES = 2 * CONTROL_HZ + 1
-
-
-class ArmOffset(Enum):
-    left = 0
-    right = 7
+ArmOffset = IntEnum("ArmOffset", {"left": 0, "right": 7})
 
 
 def write_recordings(recording: Path, folder: Path) -> None:
@@ -30,8 +26,7 @@ def write_recordings(recording: Path, folder: Path) -> None:
         demo = file["data/demo_0"]
         states = slice(LIFT_START - 1, LIFT_START - 1 + LIFT_SAMPLES)
         commands = slice(LIFT_START, LIFT_START + LIFT_SAMPLES)
-        for column in ArmOffset:
-            side, offset = column.name, column.value
+        for side, offset in ArmOffset.__members__.items():
             arm = demo[f"states/articulation/{side}_arm"]
             np.savez(folder / f"{side}.npz", side=side, t=np.arange(LIFT_SAMPLES) / CONTROL_HZ,
                      q=arm["joint_position"][states, :6], qd=arm["joint_velocity"][states, :6],
@@ -46,8 +41,7 @@ def check_fits(args: argparse.Namespace) -> int:
         results = {}
         for side in ArmOffset.__members__:
             output = root / side
-            subprocess.run([sys.executable, __file__, "--headless", "--side", side,
-                            "--output-dir", str(output)], check=True)
+            subprocess.run([sys.executable, __file__, "--headless", "--side", side, "--output-dir", output], check=True)
             fit = check_common.read_arrays(output / f"{side}_fit.npz")
             for name, shape in (("kp", (6,)), ("kd", (6,)), ("cost", ())):
                 if fit[name].shape != shape:
@@ -101,8 +95,7 @@ if __name__ == "__main__":
         from pxr import Usd, UsdGeom
         from simscale.sysid.isaaclab import ArmRollout
 
-        print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
-        print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
+        print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
         configure_seed(0)
         sim, arm, metadata = fitter.fixture(fit_args)
         rollout = ArmRollout(sim, arm)
