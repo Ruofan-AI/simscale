@@ -1,0 +1,201 @@
+#usda 1.0
+(
+    defaultPrim = "phone_charger_wall_power_adapter"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "phone_charger_wall_power_adapter" (
+    variants = {
+        string Physics = "PhysX"
+        string Robot = "Robot"
+        string Sensor = "Sensors"
+    }
+    prepend variantSets = ["Physics", "Sensor", "Robot"]
+)
+{
+    over "adapter"
+    {
+        over "visuals" (
+            instanceable = false
+        )
+        {
+            over "output_tongue_primary" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </phone_charger_wall_power_adapter/Looks/realistic_matte_dark> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+
+                over "box"
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                }
+            }
+
+            over "output_tongue_secondary" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </phone_charger_wall_power_adapter/Looks/realistic_matte_dark> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+
+                over "box"
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                }
+            }
+
+            over "housing_shell" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </phone_charger_wall_power_adapter/Looks/realistic_white_plastic> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+            }
+
+            over "ac_pin_left" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </phone_charger_wall_power_adapter/Looks/realistic_pin_steel> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+            }
+
+            over "ac_pin_right" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </phone_charger_wall_power_adapter/Looks/realistic_pin_steel> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+            }
+        }
+
+        over "collisions" (
+            instanceable = false
+        )
+        {
+            over "output_tongue_primary"
+            {
+                over "box"
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                }
+            }
+
+            over "output_tongue_secondary"
+            {
+                over "box"
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                }
+            }
+        }
+    }
+
+    over "Looks"
+    {
+        def Material "realistic_white_plastic"
+        {
+            token outputs:mdl:displacement.connect = </phone_charger_wall_power_adapter/Looks/realistic_white_plastic/Shader.outputs:out>
+            token outputs:mdl:surface.connect = </phone_charger_wall_power_adapter/Looks/realistic_white_plastic/Shader.outputs:out>
+            token outputs:mdl:volume.connect = </phone_charger_wall_power_adapter/Looks/realistic_white_plastic/Shader.outputs:out>
+
+            def Shader "Shader"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+                color3f inputs:diffuse_color_constant = (0.91309863, 0.91309863, 0.8879231)
+                float inputs:metallic_constant = 0
+                float inputs:reflection_roughness_constant = 0.4
+                float inputs:specular_level = 0.5
+                token outputs:out
+            }
+        }
+
+        def Material "realistic_pin_steel"
+        {
+            token outputs:mdl:displacement.connect = </phone_charger_wall_power_adapter/Looks/realistic_pin_steel/Shader.outputs:out>
+            token outputs:mdl:surface.connect = </phone_charger_wall_power_adapter/Looks/realistic_pin_steel/Shader.outputs:out>
+            token outputs:mdl:volume.connect = </phone_charger_wall_power_adapter/Looks/realistic_pin_steel/Shader.outputs:out>
+
+            def Shader "Shader"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+                color3f inputs:diffuse_color_constant = (0.6866853, 0.6444797, 0.55201143)
+                float inputs:metallic_constant = 1
+                float inputs:reflection_roughness_constant = 0.16
+                float inputs:specular_level = 0.5
+                token outputs:out
+            }
+        }
+
+        def Material "realistic_matte_dark"
+        {
+            token outputs:mdl:displacement.connect = </phone_charger_wall_power_adapter/Looks/realistic_matte_dark/Shader.outputs:out>
+            token outputs:mdl:surface.connect = </phone_charger_wall_power_adapter/Looks/realistic_matte_dark/Shader.outputs:out>
+            token outputs:mdl:volume.connect = </phone_charger_wall_power_adapter/Looks/realistic_matte_dark/Shader.outputs:out>
+
+            def Shader "Shader"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+                color3f inputs:diffuse_color_constant = (0.023153367, 0.024157632, 0.027320892)
+                float inputs:metallic_constant = 0
+                float inputs:reflection_roughness_constant = 0.78
+                float inputs:specular_level = 0.4
+                token outputs:out
+            }
+        }
+    }
+    variantSet "Physics" = {
+        "None" (
+            prepend references = @configuration/charger_000000_base.usd@
+        ) {
+
+        }
+        "PhysX" (
+            prepend payload = @configuration/charger_000000_physics.usd@
+        ) {
+
+        }
+    }
+    variantSet "Sensor" = {
+        "None" {
+
+        }
+        "Sensors" (
+            prepend payload = @configuration/charger_000000_sensor.usd@
+        ) {
+
+        }
+    }
+    variantSet "Robot" = {
+        "None" {
+
+        }
+        "Robot" (
+            prepend payload = @configuration/charger_000000_robot.usd@
+        ) {
+
+        }
+    }
+}
+
+def PhysicsScene "physicsScene" (
+    prepend apiSchemas = ["PhysxSceneAPI"]
+)
+{
+    vector3f physics:gravityDirection = (0, 0, -1)
+    float physics:gravityMagnitude = 9.81
+}
+

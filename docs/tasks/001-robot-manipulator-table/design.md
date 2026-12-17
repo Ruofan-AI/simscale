@@ -207,7 +207,7 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 | Check | What it covers | What it compares |
 | --- | --- | --- |
 | `check_yam_replay.py` | The YAM env, an open-loop replay of each of the 3 action sequences in `simscale/evaluation/programs/data/pot_000000.npz`, and HDF5 recording. The pot and cooktop start at the poses of that file. | Each joint target at each control step. Each dataset in the HDF5 file, with its key, shape, dtype, and values. The physics time step 0.00833333333333 s and the decimation 4. |
-| `check_yam_lerobot.py` | `scripts/replay_data.py` in action mode on the golden HDF5 file of `check_yam_replay.py`, with LeRobot export. | The feature names, feature shapes, fps, and each action value. Each joint state feature against the measured position of its joint in the HDF5 file, at 0 rad and 0 m. The replay runs the simulation again, so 001.2 shows whether that run is bit-equal. |
+| `check_yam_lerobot.py` | `scripts/replay_data.py` exports all three episodes of `yam_replay.hdf5` in action mode. | Each exported joint position must match its live measurement before the action. The feature names, shapes, fps, actions, and joint positions must match the `2daf695` export. See 001.2. |
 | `check_yam_demos.py` | `scripts/replay_data.py` in action mode on the vendored teleop demo of each of the 3 tasks, with LeRobot export. | Each value of each export. |
 | `check_yam_mimic.py` | `scripts/mimic/annotate_demos.py` on each vendored teleop demo, `scripts/mimic/generate_dataset.py` with 1 trial on each vendored annotated demo, and the single-env and batched IK of the pot Mimic env. | The subtask boundaries, each generated dataset, and each IK action. |
 | `check_yam_sysid.py` | `scripts/fit_sim_gains_isaaclab.py`: its `--test` recording, and a short fit on a recording of each YAM arm. | The fitted gains and the cost. |
@@ -275,6 +275,14 @@ Files:
 Branch: `task/001.2-lerobot-check`
 
 Estimate: 150
+
+Action replay restores only the initial state of each episode (`verified` at `2daf695`, `simscale/utils/replay.py:96-102`). For T14, measure the joints in the run that produces the export. The proposed Isaac Sim check tests the saved data against the running simulator, so it needs no separate unit test.
+
+- Use a private copy of the 001.1 recording `yam_replay.hdf5`. Before replay, verify the copy against Git blob `51ff33cc01f18611939bf5f74e061a9d4b9c8a86`. With `--write-golden`, pass the copy's absolute path to the child process that runs the archived `2daf695` code.
+- Set both frame discard counts to zero. Require one exported row per source action, in episode and frame order.
+- Resolve `joint1` through `joint6` and `left_finger` by name on each arm. Immediately before each replay step, copy their positions directly from the articulations, independently of the recorder.
+- Require one Parquet column named `observation.state` with 14 values per row. Read its ordered names from `meta/info.json`. Require each of the 14 expected names exactly once. Map each value to its joint by name and side. Compare it with the live measurement for that episode and frame. The tolerance is 0 rad for arm joints and 0 m for grippers.
+- After the live comparison succeeds, save the exported joint positions and T13 data in `yam_lerobot.npz`. In 001.2.1, compare those outputs exactly across both runs. In 001.2.2, compare them exactly with the golden file from `2daf695`.
 
 Files:
 
