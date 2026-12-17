@@ -40,15 +40,13 @@ class Capture:
 
 def check_png(path: Path) -> np.ndarray:
     with Image.open(path) as image:
-        if image.format != "PNG" or image.mode != "RGB" or image.size != (64, 64):
-            raise check_common.CheckFailed(f"{path}: expected 64x64 RGB PNG, found {image.size} {image.mode} {image.format}")
+        np.testing.assert_equal((image.format, image.mode, image.size), ("PNG", "RGB", (64, 64)), err_msg=str(path))
         if image.getbbox() is None:
             raise check_common.CheckFailed(f"{path}: all pixels are black")
         return np.array(image)
 
 
-@contextmanager
-def rendered_frames():
+def rendered_frames(patches: ExitStack):
     frame_times_s = {}
     interface = _syntheticdata.acquire_syntheticdata_interface()
     context = omni.usd.get_context()
@@ -68,14 +66,12 @@ def rendered_frames():
         event_name=context.stage_rendering_event_name(omni.usd.StageRenderingEventType.NEW_FRAME),
         on_event=on_frame,
     )
-    try:
-        yield frame_times_s, now_s
-    finally:
-        observer.reset()
+    patches.callback(observer.reset)
+    return frame_times_s, now_s
 
 
 @contextmanager
-def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
+def checked_steps(expected_steps: int, *, captures: tuple[Path, ...], warmup_steps: int | None = None):
     print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
     print(f"[CHECK] GPU {torch.cuda.get_device_name(0)}")
     configure_seed(0)
@@ -83,29 +79,33 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
     steps = 0
     saved: list[Capture] = []
 
-    def checked_env(**kwargs):
-        env = create_env(**kwargs)
-        if env.cfg.seed != 0:
-            raise check_common.CheckFailed(f"Expected environment seed 0, found {env.cfg.seed!r}")
+    def checked_env(*, seed: int, **kwargs):
+        np.testing.assert_equal(seed, 0, err_msg="Environment creation seed")
+        env = create_env(seed=seed, **kwargs)
+        np.testing.assert_equal(env.cfg.seed, 0, err_msg="Environment configuration seed")
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
         cameras = {name: sensor for name, sensor in env.scene.sensors.items() if isinstance(sensor, Camera)}
         if len(cameras) != 3 or "top_camera" not in cameras:
             raise check_common.CheckFailed(f"Expected three YAM cameras including top_camera, found {list(cameras)}")
         step = env.step
-        frame_times_s, now_s = patches.enter_context(rendered_frames())
+        frame_times_s, now_s = rendered_frames(patches)
+        top = cameras["top_camera"]
+
+        def snapshot() -> Capture:
+            pixels = top.data.output["rgb"].torch[0, ..., :3].cpu().numpy().copy()
+            poses_xyz_m_xyzw = torch.stack([env.scene[role].data.root_pose_w.torch[0] for role in ASSETS])
+            return Capture(pixels, poses_xyz_m_xyzw)
 
         def checked_save(image, path, *args, **kwargs):
             index = len(saved)
             if index >= len(captures) or Path(path) != captures[index]:
                 raise check_common.CheckFailed(f"Capture {index}: unexpected destination {path}")
-            top = cameras["top_camera"]
             if top._render_data.render_product.path not in frame_times_s:
                 raise check_common.CheckFailed(f"Capture {index}: top camera did not render after step {steps}")
-            pixels = top.data.output["rgb"].torch[0, ..., :3].cpu().numpy().copy()
-            np.testing.assert_array_equal(np.asarray(image), pixels, err_msg=f"Top camera capture {index}")
-            poses_xyz_m_xyzw = torch.stack([env.scene[role].data.root_pose_w.torch[0] for role in ASSETS])
+            capture = snapshot()
+            np.testing.assert_array_equal(np.asarray(image), capture.pixels, err_msg=f"Top camera capture {index}")
             save(image, path, *args, **kwargs)
-            saved.append(Capture(pixels, poses_xyz_m_xyzw))
+            saved.append(capture)
             frame_times_s.clear()
 
         def checked_step(actions):
@@ -121,21 +121,24 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
                 if after <= before[name]:
                     raise check_common.CheckFailed(f"Step {steps}: {name} frame {before[name]} to {after}")
             steps += 1
+            if steps == warmup_steps:
+                saved.append(snapshot())
             frame_times_s.clear()
             return result
 
-        if captures:
+        if warmup_steps is None:
             save = Image.Image.save
             patches.enter_context(patch.object(Image.Image, "save", checked_save))
         patches.enter_context(patch.object(env, "step", checked_step))
         return env
 
-    with ExitStack() as patches, patch.object(task_creation, "create_task_environment", partial(checked_env, seed=0)):
+    factory = partial(checked_env, seed=0) if warmup_steps is None else checked_env
+    with ExitStack() as patches, patch.object(task_creation, "create_task_environment", factory):
         yield saved
-    if steps != expected_steps:
-        raise check_common.CheckFailed(f"Expected {expected_steps} steps, found {steps}")
-    if len(saved) != len(captures):
-        raise check_common.CheckFailed(f"Expected {len(captures)} top camera captures, found {len(saved)}")
+    np.testing.assert_equal(steps, expected_steps, err_msg="Environment step count")
+    np.testing.assert_equal(len(saved), len(captures), err_msg="Top camera capture count")
+    for path, capture in zip(captures, saved, strict=True):
+        np.testing.assert_array_equal(check_png(path), capture.pixels, err_msg=str(path))
 
 
 def run(directory: Path, output: Path) -> None:
@@ -149,9 +152,7 @@ def run(directory: Path, output: Path) -> None:
     np.testing.assert_equal(len(episodes), cfg.num_episodes, err_msg="Manifest episode count")
     for index, (episode, path, capture) in enumerate(zip(episodes, paths, saved, strict=True)):
         expected = index, cfg.base_seed + index, str(path.relative_to(directory))
-        if (episode["episode_index"], episode["seed"], episode["image"]) != expected:
-            raise check_common.CheckFailed(f"Unexpected entry for episode {index}: {episode}")
-        np.testing.assert_array_equal(check_png(path), capture.pixels, err_msg=str(path))
+        np.testing.assert_equal((episode["episode_index"], episode["seed"], episode["image"]), expected, str(path))
         for role, live in zip(ASSETS, capture.poses_xyz_m_xyzw, strict=True):
             pose = episode[f"{role}_pose"]
             label = f"Episode {index} {role} at image save"

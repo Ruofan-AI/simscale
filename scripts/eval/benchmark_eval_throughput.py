@@ -247,6 +247,7 @@ def main():
     _t = time.perf_counter()
     task_env = create_task_environment(
         task_name=args.task,
+        seed=args.seed,
         assets_instance_paths=assets_instance_paths,
         init_joint_pos_randomization=args.init_joint_pos_randomization,
         mode="evaluation",

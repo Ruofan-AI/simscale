@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_common
+import numpy as np
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False, description="Check the YAM evaluation benchmark and RGB capture.")
@@ -33,9 +34,7 @@ if __name__ == "__main__":
     try:
         def reuse_session(requested: argparse.Namespace):
             for key, expected in vars(sim_args).items():
-                actual = getattr(requested, key)
-                if actual != expected:
-                    raise check_common.CheckFailed(f"Benchmark {key}: expected {expected!r}, found {actual!r}")
+                np.testing.assert_equal(getattr(requested, key), expected, err_msg=f"Benchmark {key}")
             return app
 
         with tempfile.TemporaryDirectory() as folder:
@@ -59,7 +58,7 @@ if __name__ == "__main__":
                 patch.object(sys, "argv", argv),
                 patch.object(launcher, "_SimulationSession", side_effect=reuse_session) as launched,
                 patch.object(app, "close") as closed,
-                checked_steps(warmup + steps),
+                checked_steps(warmup + steps, captures=(frame,), warmup_steps=warmup),
             ):
                 try:
                     runpy.run_path(str(script), run_name="__main__")
@@ -68,7 +67,6 @@ if __name__ == "__main__":
                         raise check_common.CheckFailed(f"Benchmark exited with {exc.code!r}") from exc
             launched.assert_called_once()
             closed.assert_called_once_with()
-            check_png(frame)
         exit_code = 0
     finally:
         if app is not None:
