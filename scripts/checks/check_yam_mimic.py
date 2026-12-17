@@ -52,6 +52,10 @@ def check_metadata(file: h5py.File, source: Path) -> None:
         if not isinstance(processed, h5py.Dataset) or processed.shape != shape:
             raise check_common.CheckFailed(f"{file.filename}:{episode.name}/processed_actions: expected {shape}, found {processed}")
         check_common.assert_integer_attribute(episode, "num_samples", shape[0])
+        check_common.assert_integer_attribute(episode, "seed", 0)
+        success = episode.attrs.get("success")
+        if not isinstance(success, np.bool_) or not success:
+            raise check_common.CheckFailed(f"{file.filename}:{episode.name}: expected success True, found {success!r}")
         total += shape[0]
     check_common.assert_integer_attribute(data, "total", total)
 
@@ -93,9 +97,6 @@ def generated_episode(path: Path, source: Path) -> dict[str, np.ndarray]:
         check_metadata(file, source)
         episode = file["data/demo_0"]
         steps = len(episode["actions"])
-        success = episode.attrs.get("success")
-        if not isinstance(success, np.bool_) or not success:
-            raise check_common.CheckFailed(f"{path}: expected a successful episode, found {dict(episode.attrs)}")
         for key, rows in (("initial_state", 1), ("states", steps)):
             states = list(check_common.datasets(episode[key]))
             if not states or any(len(dataset) != rows for dataset in states):
