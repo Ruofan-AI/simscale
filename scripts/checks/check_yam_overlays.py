@@ -5,7 +5,9 @@ import sys
 import tempfile
 import traceback
 from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import patch
@@ -24,12 +26,22 @@ ASSETS = MappingProxyType({
 })
 
 
+@dataclass(frozen=True)
+class Capture:
+    pixels: np.ndarray
+    poses_xyz_m_xyzw: torch.Tensor
+
+    def __post_init__(self) -> None:
+        if self.pixels.shape != (64, 64, 3) or self.pixels.dtype != np.uint8:
+            raise ValueError(f"Invalid RGB capture: {self.pixels.shape} {self.pixels.dtype}")
+        if self.poses_xyz_m_xyzw.shape != (len(ASSETS), 7) or not torch.isfinite(self.poses_xyz_m_xyzw).all():
+            raise ValueError(f"Invalid capture poses: {self.poses_xyz_m_xyzw}")
+
+
 def check_png(path: Path) -> np.ndarray:
     with Image.open(path) as image:
         if image.format != "PNG" or image.mode != "RGB" or image.size != (64, 64):
-            raise check_common.CheckFailed(
-                f"{path}: expected 64x64 RGB PNG, found {image.size} {image.mode} {image.format}"
-            )
+            raise check_common.CheckFailed(f"{path}: expected 64x64 RGB PNG, found {image.size} {image.mode} {image.format}")
         if image.getbbox() is None:
             raise check_common.CheckFailed(f"{path}: all pixels are black")
         return np.array(image)
@@ -69,10 +81,12 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
     configure_seed(0)
     create_env = task_creation.create_task_environment
     steps = 0
-    saved: list[np.ndarray] = []
+    saved: list[Capture] = []
 
-    def checked_environment(**kwargs):
-        env = create_env(seed=0, **kwargs)
+    def checked_env(**kwargs):
+        env = create_env(**kwargs)
+        if env.cfg.seed != 0:
+            raise check_common.CheckFailed(f"Expected environment seed 0, found {env.cfg.seed!r}")
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
         cameras = {name: sensor for name, sensor in env.scene.sensors.items() if isinstance(sensor, Camera)}
         if len(cameras) != 3 or "top_camera" not in cameras:
@@ -89,8 +103,9 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
                 raise check_common.CheckFailed(f"Capture {index}: top camera did not render after step {steps}")
             pixels = top.data.output["rgb"].torch[0, ..., :3].cpu().numpy().copy()
             np.testing.assert_array_equal(np.asarray(image), pixels, err_msg=f"Top camera capture {index}")
+            poses_xyz_m_xyzw = torch.stack([env.scene[role].data.root_pose_w.torch[0] for role in ASSETS])
             save(image, path, *args, **kwargs)
-            saved.append(pixels)
+            saved.append(Capture(pixels, poses_xyz_m_xyzw))
             frame_times_s.clear()
 
         def checked_step(actions):
@@ -115,7 +130,7 @@ def checked_steps(expected_steps: int, *, captures: tuple[Path, ...] = ()):
         patches.enter_context(patch.object(env, "step", checked_step))
         return env
 
-    with ExitStack() as patches, patch.object(task_creation, "create_task_environment", checked_environment):
+    with ExitStack() as patches, patch.object(task_creation, "create_task_environment", partial(checked_env, seed=0)):
         yield saved
     if steps != expected_steps:
         raise check_common.CheckFailed(f"Expected {expected_steps} steps, found {steps}")
@@ -131,15 +146,20 @@ def run(directory: Path, output: Path) -> None:
         capture_placements(TASK, ASSETS.copy(), directory, cfg)
 
     episodes = json.loads((directory / "manifest.json").read_text())["episodes"]
-    if len(episodes) != cfg.num_episodes:
-        raise check_common.CheckFailed(f"Expected {cfg.num_episodes} episodes, found {len(episodes)}")
-    for index, episode in enumerate(episodes):
-        path = paths[index]
-        if (episode["episode_index"], episode["seed"], episode["image"]) != (
-            index, cfg.base_seed + index, str(path.relative_to(directory))
-        ):
+    np.testing.assert_equal(len(episodes), cfg.num_episodes, err_msg="Manifest episode count")
+    for index, (episode, path, capture) in enumerate(zip(episodes, paths, saved, strict=True)):
+        expected = index, cfg.base_seed + index, str(path.relative_to(directory))
+        if (episode["episode_index"], episode["seed"], episode["image"]) != expected:
             raise check_common.CheckFailed(f"Unexpected entry for episode {index}: {episode}")
-        np.testing.assert_array_equal(check_png(path), saved[index], err_msg=str(path))
+        np.testing.assert_array_equal(check_png(path), capture.pixels, err_msg=str(path))
+        for role, live in zip(ASSETS, capture.poses_xyz_m_xyzw, strict=True):
+            pose = episode[f"{role}_pose"]
+            label = f"Episode {index} {role} at image save"
+            x, y, z, w = live[3:]
+            yaw_rad = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)).item()
+            np.testing.assert_equal(pose["position_world_m"], live[:3].tolist(), err_msg=label)
+            np.testing.assert_equal(pose["quaternion_world_wxyz"], convert_quat(live[3:], to="wxyz").tolist(), err_msg=label)
+            np.testing.assert_equal(pose["yaw_world_rad"], yaw_rad, err_msg=label)
 
     arrays = {}
     for role in ASSETS:
@@ -178,6 +198,7 @@ try:
     import omni.usd
     from carb.eventdispatcher import get_eventdispatcher
     from isaaclab.sensors import Camera
+    from isaaclab.utils.math import convert_quat
     from omni.syntheticdata import _syntheticdata
     from pxr import Usd, UsdGeom
 
