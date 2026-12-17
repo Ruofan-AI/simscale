@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import importlib.metadata
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -31,11 +32,28 @@ def annotated_source(demo: Demo) -> Path:
     return demo.source / "annotated" / f"annotated_{demo.value}.hdf5"
 
 
-def check_assets(path: Path, source: Path) -> None:
-    expected = read_asset_paths(source)
-    found = read_asset_paths(path)
-    if found != expected:
-        raise check_common.CheckFailed(f"{path}: expected assets {expected}, found {found}")
+def check_metadata(file: h5py.File, source: Path) -> None:
+    check_common.assert_recording_metadata(
+        Path(file.filename), read_asset_paths(source), task="", read_asset_paths=lambda dataset, _: read_asset_paths(dataset)
+    )
+    data = file["data"]
+    env_type = json.loads(data.attrs["env_args"]).get("type")
+    if not isinstance(env_type, int) or env_type != 2:
+        raise check_common.CheckFailed(f"{file.filename}: expected integer environment type 2, found {env_type!r}")
+    total = 0
+    for name, episode in data.items():
+        if not isinstance(episode, h5py.Group):
+            raise check_common.CheckFailed(f"{file.filename}:{data.name}/{name}: expected an episode group, found {episode}")
+        actions = episode.get("actions")
+        shape = actions.shape if isinstance(actions, h5py.Dataset) else None
+        if not shape or len(shape) != 2 or not shape[0] or shape[1] != 14:
+            raise check_common.CheckFailed(f"{file.filename}:{episode.name}/actions: expected nonempty (N, 14), found {shape}")
+        processed = episode.get("processed_actions")
+        if not isinstance(processed, h5py.Dataset) or processed.shape != shape:
+            raise check_common.CheckFailed(f"{file.filename}:{episode.name}/processed_actions: expected {shape}, found {processed}")
+        check_common.assert_integer_attribute(episode, "num_samples", shape[0])
+        total += shape[0]
+    check_common.assert_integer_attribute(data, "total", total)
 
 
 def annotation_inputs(episode: h5py.Group) -> dict[str, h5py.Dataset]:
@@ -44,18 +62,13 @@ def annotation_inputs(episode: h5py.Group) -> dict[str, h5py.Dataset]:
 
 
 def annotation_signals(path: Path, source: Path) -> dict[str, np.ndarray]:
-    check_assets(path, source)
     arrays = {}
     with h5py.File(path, "r") as file, h5py.File(source, "r") as reference:
-        check_common.assert_integer_attribute(file, "format_version", 1)
         if set(file["data"]) != {"demo_0", "demo_1", "demo_2"}:
             raise check_common.CheckFailed(f"{path}: expected all three annotated episodes, found {list(file['data'])}")
+        check_metadata(file, source)
         for episode in file["data"].values():
-            actions = episode["actions"]
-            if actions.ndim != 2 or not actions.shape[0] or actions.shape[1] != 14:
-                raise check_common.CheckFailed(f"{path}:{actions.name}: invalid actions {actions.shape}")
-            steps = len(actions)
-            check_common.assert_integer_attribute(episode, "num_samples", steps)
+            steps = len(episode["actions"])
             expected = annotation_inputs(reference[episode.name])
             found = annotation_inputs(episode)
             if found.keys() != expected.keys():
@@ -74,24 +87,19 @@ def annotation_signals(path: Path, source: Path) -> dict[str, np.ndarray]:
 
 
 def generated_episode(path: Path, source: Path) -> dict[str, np.ndarray]:
-    check_assets(path, source)
     with h5py.File(path, "r") as file:
-        check_common.assert_integer_attribute(file, "format_version", 1)
         if set(file["data"]) != {"demo_0"}:
             raise check_common.CheckFailed(f"{path}: expected only demo_0, found {list(file['data'])}")
+        check_metadata(file, source)
         episode = file["data/demo_0"]
         steps = len(episode["actions"])
         success = episode.attrs.get("success")
-        if not steps or not isinstance(success, np.bool_) or not success:
+        if not isinstance(success, np.bool_) or not success:
             raise check_common.CheckFailed(f"{path}: expected a successful episode, found {dict(episode.attrs)}")
-        check_common.assert_integer_attribute(episode, "num_samples", steps)
         for key, rows in (("initial_state", 1), ("states", steps)):
             states = list(check_common.datasets(episode[key]))
             if not states or any(len(dataset) != rows for dataset in states):
                 raise check_common.CheckFailed(f"{path}: invalid {key} lengths {[len(d) for d in states]}")
-        for key in ("actions", "processed_actions"):
-            if episode[key].shape != (steps, 14):
-                raise check_common.CheckFailed(f"{path}: unexpected {key} shape {episode[key].shape}")
     return check_common.read_arrays(path)
 
 
