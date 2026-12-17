@@ -30,7 +30,7 @@ def gripper_beams_m(arms) -> np.ndarray:
         pose = arm.data.body_link_pose_w.torch[0, arm.data.body_names.index(name)].clone()
         return pose[:3] + quat_apply(pose[3:], pose.new_tensor(local_m))
     left, right = (torch.stack([tip_m(arm, *tip) for arm in arms]) for tip in TIPS_M)
-    return torch.column_stack(((left + right) * 0.5, torch.linalg.norm(right - left, dim=1))).numpy()
+    return torch.column_stack(((left + right) * 0.5, torch.linalg.norm(right - left, dim=1), right - left)).numpy()
 
 
 def check_beams(env, expected_m: np.ndarray) -> None:
@@ -42,23 +42,21 @@ def check_beams(env, expected_m: np.ndarray) -> None:
         return value
 
     def visible(image):
-        return image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render") != "invisible"
+        return image and image.ComputePurpose() in ("default", "render") and image.ComputeEffectiveVisibility("render") != "invisible"
 
-    groups = [g for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam")
-              and (g := UsdGeom.PointInstancer(p)) and visible(g)]
+    groups = [g for p in env.sim.stage.Traverse() if p.GetName().startswith("GraspBeam") and visible(g := UsdGeom.PointInstancer(p))]
     if len(groups) != 1:
         raise check_common.CheckFailed(f"Expected one visible grasp beam group, found {len(groups)}")
     beams, time = groups[0], Usd.TimeCode.Default()
-    scales = np.array(beams.GetScalesAttr().Get(), copy=True)
-    shape, mask = np.shape(beams.GetPositionsAttr().Get()), beams.ComputeMaskAtTime(time)
+    scales, mask = np.array(beams.GetScalesAttr().Get(), copy=True), beams.ComputeMaskAtTime(time)
     indices, transforms = beams.GetProtoIndicesAttr().Get(), beams.ComputeInstanceTransformsAtTime(time, time, beams.ExcludeProtoXform)
-    if (shape != (2, 3) or scales.shape != (2, 3) or len(indices) != 2 or len(transforms) != 2
-            or not (np.isfinite(scales) & (scales > 0)).all() or not all(mask)):
+    if ((shape := np.shape(beams.GetPositionsAttr().Get())) != (2, 3) or scales.shape != (2, 3)
+            or len(indices) != 2 or len(transforms) != 2 or not (np.isfinite(scales) & (scales > 0)).all() or not all(mask)):
         raise check_common.CheckFailed(f"Invalid beams: {shape=}, {indices=}, {scales=}, {len(transforms)=}, {mask=}")
-    actual_m = []
-    for i, transform, scale in zip(indices, transforms, scales, strict=True):
+    actual_m = np.empty_like(expected_m, dtype=float)
+    for row_m, i, transform, scale in zip(actual_m, indices, transforms, scales, strict=True):
         root = env.sim.stage.GetPrimAtPath(beams.GetPrototypesRel().GetTargets()[i])
-        cylinders = [c for p in Usd.PrimRange(root) if (c := UsdGeom.Cylinder(p)) and visible(c)]
+        cylinders = [c for p in Usd.PrimRange(root) if visible(c := UsdGeom.Cylinder(p))]
         if len(cylinders) != 1:
             raise check_common.CheckFailed(f"Expected one visible cylinder under {root}, found {cylinders}")
         cylinder = cylinders[0]
@@ -73,9 +71,12 @@ def check_beams(env, expected_m: np.ndarray) -> None:
         if (not all(0 < value < np.inf for value in (height_m, radius_m, abs(matrix.GetDeterminant())))
                 or axis != "Z" or sx != sy or not 0 < opacity <= 1 or not 0 <= cutoff <= opacity):
             raise check_common.CheckFailed(f"{root}: {axis=}, {sx=}, {sy=}, {matrix=}, {height_m=}, {radius_m=}, {opacity=}, {cutoff=}")
-        actual_m.append((*matrix.ExtractTranslation(), height_m * sz))
-    if not any(np.array_equal(order, expected_m) for order in (actual_m, actual_m[::-1])):
-        raise check_common.CheckFailed(f"Beam centers and lengths {actual_m} differ from expected {expected_m} m")
+        row_m[:] = (*matrix.ExtractTranslation(), length_m := height_m * sz, *(matrix.GetRow3(2).GetNormalized(0.0) * length_m))
+    cross_limit_m2 = 2 * np.finfo(np.float16).eps * np.square(expected_m[:, 3], dtype=float)
+    if not any(np.array_equal(order_m[:, :4], expected_m[:, :4])
+               and np.all(np.linalg.norm(np.cross(order_m[:, 4:], expected_m[:, 4:]), axis=1) <= cross_limit_m2)
+               for order_m in (actual_m, actual_m[::-1])):
+        raise check_common.CheckFailed(f"Beam centers, lengths and vectors (m): {actual_m=}, {expected_m=}, {cross_limit_m2=}")
 
 
 def check_viewports() -> None:
@@ -100,8 +101,7 @@ def check_viewports() -> None:
             previous_m, beams_m = beams_m[-1], []
             before = [window.viewport_api.frame_info["frame_number"] for window in windows]
             env.step(targets_rad_m.flatten(1).clone())
-            for camera, window, frame in zip(CAMERAS, windows, before, strict=True):
-                api = window.viewport_api
+            for camera, api, frame in zip(CAMERAS, (w.viewport_api for w in windows), before, strict=True):
                 if str(api.camera_path) != camera or not UsdGeom.Camera.Get(env.sim.stage, camera):
                     raise check_common.CheckFailed(f"Expected camera {camera}, found {api.camera_path}")
                 if (after := api.frame_info["frame_number"]) <= frame:
