@@ -34,3 +34,5 @@ jobs:
           version: ${{ env.PINNED_UV_VERSION }}
           enable-cache: false
       - run: uv run --locked python -m unittest discover -s tests
+        env:
+          OMNI_KIT_ACCEPT_EULA: ${{ vars.OMNI_KIT_ACCEPT_EULA }}
