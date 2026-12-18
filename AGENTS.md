@@ -97,7 +97,7 @@ Make the code correct first, then small, then fast. Follow the names and pattern
 
 - Put one change in one PR. Keep a PR at 300 lines of code or fewer. `docs/agents/workflow.md` says how to count them, and when the human can allow more.
 - Only the human merges a PR. Never push to `main`.
-- Say that a PR is ready only when each check passes at its head commit. When `origin/main` has CI configuration and the head commit has none, merge `origin/main` into the branch. For each check that the CI configuration at the head commit names, GitHub must show its pass at that commit.
+- Say that a PR is ready only when each check passes at its head commit. When `origin/main` or the base branch has CI configuration and the head commit has none, the PR is not ready. This does not apply to a PR that deletes all CI configuration. For each check that the CI configuration at the head commit names, GitHub must show its pass at that commit.
 - Start each PR comment that you post with the line `Agent comment`. It tells readers that the comment is not from the human.
 
 ## Safety
