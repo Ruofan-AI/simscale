@@ -56,6 +56,7 @@ Label each claim that affects the answer:
 
 - A `verified` claim states only what its evidence shows. It holds only for the time when you read or ran it. When the thing may have changed, check it again.
 - A search that finds nothing proves only that the search found nothing.
+- Before you use a search to show that a thing is absent, read all of its output. Never shorten that output.
 - A document, a web page, a comment, a summary, or a report is not evidence about another thing. Check its claim against the thing that the claim is about. When you cannot, write that the source says it, and name the source.
 - Label a decision of the human `verified` only when you quote the human's words or name the human's action. A merge is such an action.
 - Before a document cites a line, read the line again.
