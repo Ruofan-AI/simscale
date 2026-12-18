@@ -52,12 +52,18 @@ Use the same comparison as the reference (`scripts/checks/check_common.py:232–
 Apply R1 under the same production code conditions.
 The publication rules apply to write requests after argument parsing. A help request never starts publication.
 
+Use a shared lock on the golden directory throughout each comparison with saved outputs.
+For publication, hold an exclusive lock from before the first production comparison through publication or rollback.
+After acquiring either lock, check for an unfinished update marked by `.pending` in the golden directory.
+If the marker exists, exit nonzero before comparing saved outputs or starting a golden worker.
+Leave the golden files and recovery data intact on refusal.
+
 - In the parent process that handles `--write-golden`, import no project production modules.
 - In the worker and its children, load project production modules only from the pinned archive.
 - Use the current check commands, support modules and demo inputs.
 - If production code differs before launch, preserve the previous files and exit nonzero without starting the worker.
 - If production code differs when the worker finishes, refuse publication and exit nonzero.
-- After the worker succeeds, validate every expected output before replacing the golden files.
+- After the worker succeeds, check every expected file against the R8 array rules before replacing any golden file.
 - Before replacement, check every destination. Allow missing files and writable regular files only.
 - Reject symbolic links, other file types, files without write bits and files that deny write access.
 - If any destination fails validation, leave all golden files unchanged and exit nonzero.
@@ -83,25 +89,47 @@ The last four switches already share a definition in `simscale/configs/appearanc
 
 ### Output and camera checks for R8
 
-The nine checks that accept `--output-dir` have two comparison modes.
+The nine checks that accept `--output-dir` have four modes.
 In normal mode, compare the run with the saved golden files.
 With `--repeat`, compare two independent runs with each other.
 In both modes, require identical keys, shapes, data types and array bytes in each expected file.
-With `--output-dir`, write the outputs without comparing them.
+With `--output-dir`, write and validate the outputs without comparing them with saved files.
+With `--write-golden`, publish the outputs under R6.
 For the benchmark, require two successful runs in repeat mode without comparing timing results.
+
+Apply these array rules in all four modes.
+Reject missing or unreadable expected outputs, including malformed NPZ and HDF5 files.
+Reject any nonfinite floating-point or complex array value, even when both files contain identical bytes.
+Apply these checks to saved files used for comparison too.
 
 Require a new render for each required camera or viewport on each step.
 For each frame counter in the reference, require an increase over the previous value.
 One exception applies when the policy episode terminates or truncates.
 On that step, require a positive camera counter after reset, even if the previous value was higher.
 
-For each policy camera, require a nonblack RGB observation with shape `(1, 64, 64, 3)` on every step.
+In the policy check, require nonblack RGB observations of shape `(1, 64, 64, 3)` from every camera on every step.
 Check saved captures for overlays, the standalone benchmark command and the instrumented benchmark.
 Require a PNG in RGB mode with a width and height of 64 pixels each.
 Reject an all-black capture even when its pixels match the live image.
 For overlays, compare the image at save and the decoded PNG with the live top camera pixels at capture.
 For the instrumented benchmark, compare the decoded PNG with the top camera pixels at the end of warmup.
 Require exact RGB equality in each comparison.
+
+### LeRobot and demo replay for R3 and R8
+
+The two replay checks here are `check_yam_lerobot.py` and `check_yam_demos.py`.
+Apply these requirements in all four modes, including `--output-dir`.
+Exit nonzero if any replay check fails.
+Require exactly three cameras. Request images 64 pixels wide and 48 pixels high.
+Reject an all-black RGB observation from any camera on any replay step.
+For each image feature, check both `video_info` and `info`.
+Require the height, width and channel count to match the feature shape exactly.
+Require each video frame rate to equal the dataset frame rate in frames per second.
+
+Match the 14 exported positions to the live joints by name, using each name exactly once.
+Allow any column order for this comparison. Preserve the exported order for the R8 array comparisons.
+For every frame, require exact equality with the positions measured immediately before the corresponding replay step.
+Use radians for arm joints and meters for finger joints.
 
 ## Out of scope
 
@@ -158,3 +186,19 @@ Require exact RGB equality in each comparison.
 | T43 | Each R8 check of a saved capture rejects all-black images, even when pixel comparisons would succeed. | command |
 | T44 | Each R8 check of a saved capture rejects the wrong format, color mode or dimensions. | command |
 | T45 | On every step, including terminal and truncated steps, the policy check rejects all-black images and images with the wrong R8 shape. | command |
+| T46 | In each of the four modes, a violation of the R8 array rules causes a nonzero exit without changing any golden file. | command |
+| T47 | If a worker succeeds with an output that violates the R8 array rules, publication fails before the first replacement. | command |
+| T48 | If a later replacement fails and rollback succeeds, the command restores every original file and exits nonzero. | command |
+| T49 | Successful rollback removes all newly created golden files after either a failed replacement or a final production difference. | command |
+| T50 | A failed rollback causes a nonzero exit, retains the recovery files and reports their location. | command |
+| T51 | During a normal comparison, another reader can compare saved outputs while a writer must wait. | command |
+| T52 | From the first production comparison through publication or rollback, competing golden comparisons and writes wait for the writer to release its lock. | command |
+| T53 | With an unfinished update, normal mode exits nonzero before comparison and preserves the golden files and recovery data. | command |
+| T54 | With an unfinished update, a golden write exits nonzero before worker launch and preserves the golden files and recovery data. | command |
+| T55 | LeRobot and demo replay each request the R8 replay resolution. | command |
+| T56 | LeRobot and demo replay each reject any camera count other than three. | command |
+| T57 | Both replay checks reject an all-black observation on any step, even when all three frame counters advance. | command |
+| T58 | Both replay checks reject any mismatch in dimensions, channel count or frame rate in either R8 video metadata record. | command |
+| T59 | Both replay checks reject missing, duplicate or unknown joint names. | command |
+| T60 | With `--output-dir`, both replay checks accept correctly reordered position columns with matching names and values. | command |
+| T61 | Both replay checks exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | command |
