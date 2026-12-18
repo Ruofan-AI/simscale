@@ -55,7 +55,7 @@ Label each claim that affects the answer:
 | `assumption`, `estimate`, or `guess` | No other label is true. | Nothing. |
 
 - A `verified` claim states only what its evidence shows. It holds only for the time when you read or ran it. When the thing may have changed, check it again.
-- A search that finds nothing proves only that the search found nothing. Before you say that a thing is not in the output of a search, read all of that output. Put no limit on the count of its lines or matches, such as `head`. When a tool cuts the output, get the rest first.
+- A search that finds nothing proves only that the search found nothing. Before you say that a thing is not in the output of a search, read all of that output. Never shorten the input or the output of the search, such as with `head`. When a tool cuts the output, get the rest first.
 - A document, a web page, a comment, a summary, or a report is not evidence about another thing. Check its claim against the thing that the claim is about. When you cannot, write that the source says it, and name the source.
 - Label a decision of the human `verified` only when you quote the human's words or name the human's action. A merge is such an action.
 - Before a document cites a line, read the line again.
