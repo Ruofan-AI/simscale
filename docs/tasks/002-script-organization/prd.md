@@ -54,9 +54,10 @@ The publication rules apply to write requests after argument parsing. A help req
 
 Use a shared lock on the golden directory throughout each comparison with saved outputs.
 For publication, hold an exclusive lock from before the first production comparison through publication or rollback.
-After acquiring either lock, check for an unfinished update marked by `.pending` in the golden directory.
-If the marker exists, exit nonzero before comparing saved outputs or starting a golden worker.
-Leave the golden files and recovery data intact on refusal.
+An existing `.pending` directory marks an unfinished update.
+After acquiring either lock, check for `.pending` in the golden directory.
+If it exists, exit nonzero before comparing saved outputs or starting a golden worker.
+Leave the golden files and the contents of `.pending` intact on refusal.
 
 - In the parent process that handles `--write-golden`, import no project production modules.
 - In the worker and its children, load project production modules only from the pinned archive.
@@ -67,10 +68,12 @@ Leave the golden files and recovery data intact on refusal.
 - Before replacement, check every destination. Allow missing files and writable regular files only.
 - Reject symbolic links, other file types, files without write bits and files that deny write access.
 - If any destination fails validation, leave all golden files unchanged and exit nonzero.
+- Before the first replacement, create `.pending` and back up each existing destination there.
 - If a replacement fails, roll back any completed replacements.
 - After all replacements, compare production code again. If it differs, roll back the replacements.
 - If publication fails, exit nonzero. On rollback, restore previous files and remove newly created files.
-- If rollback fails, retain the recovery files and report their location.
+- Unless rollback fails, remove the current update's `.pending` directory before releasing the lock.
+- If rollback fails, keep `.pending` with the remaining backups and report its location.
 - Exit zero only after publishing every expected output and passing the final comparison.
 
 For T34 and T42, use a temporary checkout with no pending update and no file system errors.
@@ -107,7 +110,8 @@ For each frame counter in the reference, require an increase over the previous v
 One exception applies when the policy episode terminates or truncates.
 On that step, require a positive camera counter after reset, even if the previous value was higher.
 
-In the policy check, require nonblack RGB observations of shape `(1, 64, 64, 3)` from every camera on every step.
+Require exactly three cameras in the policy check.
+On every step, require a nonblack RGB observation of shape `(1, 64, 64, 3)` from each policy camera.
 Check saved captures for overlays, the standalone benchmark command and the instrumented benchmark.
 Require a PNG in RGB mode with a width and height of 64 pixels each.
 Reject an all-black capture even when its pixels match the live image.
@@ -117,19 +121,38 @@ Require exact RGB equality in each comparison.
 
 ### LeRobot and demo replay for R3 and R8
 
-The two replay checks here are `check_yam_lerobot.py` and `check_yam_demos.py`.
-Apply these requirements in all four modes, including `--output-dir`.
-Exit nonzero if any replay check fails.
+The two replay commands in this section and its criteria are `check_yam_lerobot.py` and `check_yam_demos.py`.
+Apply these requirements in all four modes. Exit nonzero on any validation failure.
+For LeRobot only, require the input recording to match Git blob `51ff33cc01f18611939bf5f74e061a9d4b9c8a86` before replay or golden worker launch.
+
+Use the actions from source episodes 0, 1 and 2 in order.
+Require exactly one replay step per source action, with recording active at each step.
+Require the action sent to each step to equal the corresponding source action exactly.
+
 Require exactly three cameras. Request images 64 pixels wide and 48 pixels high.
 Reject an all-black RGB observation from any camera on any replay step.
 For each image feature, check both `video_info` and `info`.
 Require the height, width and channel count to match the feature shape exactly.
 Require each video frame rate to equal the dataset frame rate in frames per second.
 
+Require the exported episode count and total frame count to match the source episodes and their action counts.
+Use the export metadata's `data_path` and `chunks_size` to determine the expected Parquet paths for those episodes.
+Require exactly that set of `.parquet` files under the export's `data/` directory.
+In each episode table, require one row per source action.
+Require each `episode_index` to equal the zero-based episode number.
+Require `frame_index` to start at zero and increase by one per row in each episode.
+Require exactly one `action` column and one `observation.state` column.
+Each of these two columns must contain 14 `float32` values per row.
+
 Match the 14 exported positions to the live joints by name, using each name exactly once.
 Allow any column order for this comparison. Preserve the exported order for the R8 array comparisons.
 For every frame, require exact equality with the positions measured immediately before the corresponding replay step.
 Use radians for arm joints and meters for finger joints.
+
+When the demo command collects each export, require exactly three features with `dtype` equal to `video`.
+Use `video_path` and `chunks_size` to determine the expected MP4 paths for every video feature and episode.
+Require exactly that set of `.mp4` files under the export root.
+Reject any empty file in the demo export.
 
 ## Out of scope
 
@@ -190,15 +213,31 @@ Use radians for arm joints and meters for finger joints.
 | T47 | If a worker succeeds with an output that violates the R8 array rules, publication fails before the first replacement. | command |
 | T48 | If a later replacement fails and rollback succeeds, the command restores every original file and exits nonzero. | command |
 | T49 | Successful rollback removes all newly created golden files after either a failed replacement or a final production difference. | command |
-| T50 | A failed rollback causes a nonzero exit, retains the recovery files and reports their location. | command |
+| T50 | A failed rollback causes a nonzero exit, keeps `.pending` with the remaining backups and reports its location. | command |
 | T51 | During a normal comparison, another reader can compare saved outputs while a writer must wait. | command |
 | T52 | From the first production comparison through publication or rollback, competing golden comparisons and writes wait for the writer to release its lock. | command |
-| T53 | With an unfinished update, normal mode exits nonzero before comparison and preserves the golden files and recovery data. | command |
-| T54 | With an unfinished update, a golden write exits nonzero before worker launch and preserves the golden files and recovery data. | command |
+| T53 | With an unfinished update, normal mode exits nonzero before comparison and preserves the golden files and `.pending` contents. | command |
+| T54 | With an unfinished update, a golden write exits nonzero before worker launch and preserves the golden files and `.pending` contents. | command |
 | T55 | LeRobot and demo replay each request the R8 replay resolution. | command |
 | T56 | LeRobot and demo replay each reject any camera count other than three. | command |
-| T57 | Both replay checks reject an all-black observation on any step, even when all three frame counters advance. | command |
-| T58 | Both replay checks reject any mismatch in dimensions, channel count or frame rate in either R8 video metadata record. | command |
-| T59 | Both replay checks reject missing, duplicate or unknown joint names. | command |
-| T60 | With `--output-dir`, both replay checks accept correctly reordered position columns with matching names and values. | command |
-| T61 | Both replay checks exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | command |
+| T57 | Both replay commands reject an all-black observation on any step, even when all three frame counters advance. | command |
+| T58 | Both replay commands reject any mismatch in dimensions, channel count or frame rate in either R8 video metadata record. | command |
+| T59 | Both replay commands reject missing, duplicate or unknown joint names. | command |
+| T60 | With `--output-dir`, both replay commands accept correctly reordered position columns with matching names and values. | command |
+| T61 | Both replay commands exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | command |
+| T62 | Before the first replacement, `.pending` exists and contains a backup of every existing destination. | command |
+| T63 | After successful publication, failed staging or successful rollback, the writer removes its own `.pending` directory before releasing the lock. | command |
+| T64 | After a failed rollback, subsequent comparisons and writes fail as specified in T53 and T54 until recovery clears `.pending`. | command |
+| T65 | The policy check rejects any camera count other than three. | command |
+| T66 | LeRobot rejects a recording that differs from the R8 blob before replay or golden worker launch. | command |
+| T67 | Both replay commands reject any step outside an active recording. | command |
+| T68 | Both replay commands reject any difference between the action sent to a step and its source action. | command |
+| T69 | Both replay commands reject missing or extra replay steps. | command |
+| T70 | Both replay commands reject missing or unexpected Parquet files under the R8 data directory. | command |
+| T71 | Both replay commands reject incorrect episode or frame totals in the export metadata. | command |
+| T72 | Both replay commands reject any episode table with the wrong row count or incorrect episode or frame indices. | command |
+| T73 | Both replay commands reject missing or duplicate `action` or `observation.state` columns. | command |
+| T74 | Both replay commands reject an incorrect R8 width or data type in `action` or `observation.state`. | command |
+| T75 | Demo export collection rejects any video feature count other than three. | command |
+| T76 | Demo export collection rejects missing or unexpected MP4 files for any episode or video feature. | command |
+| T77 | Demo export collection rejects any empty export file, including a file outside the MP4 set. | command |
