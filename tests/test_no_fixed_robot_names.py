@@ -87,32 +87,81 @@ def string_key(key):
     return isinstance(key, ast.JoinedStr) or isinstance(getattr(key, "value", None), str)
 
 
+@dataclass(frozen=True)
+class Origin:
+    text: str
+    indices: tuple[ast.expr, ...] = ()
+    fields: tuple[frozenset["Origin"], ...] = ()
+    row: tuple[frozenset["Origin"], ...] = ()
+    mapping: ast.Dict | None = None
+
+    def __post_init__(self):
+        if sum(map(bool, (self.fields, self.row, self.mapping))) > 1:
+            raise ValueError(f"Invalid origin {self!r}")
+
+    def bound_to(self, name):
+        if self.mapping is None:
+            return self
+        literal = self.mapping.keys and all(isinstance(v, ast.Constant) for v in self.mapping.values)
+        named = CONFIG.search(name) or BODY_LOOKUP.search(name) and not (name == "body" and literal)
+        return Origin(name if named else self.text)
+
+    def is_limit_pair(self):
+        return "limits" in self.text and len(self.indices) == 2 and not any(isinstance(i, ast.Slice) for i in self.indices)
+
+
+def texts(aliases, name):
+    return (origin.text for origin in aliases.get(name, ()))
+
+
 def configuration(text, aliases):
     root = re.match(r"\w+", text)
-    return CONFIG.search(text) or root and all(map(CONFIG.search, aliases.get(root[0], ("",))))
+    return CONFIG.search(text) or root and root[0] in aliases and all(map(CONFIG.search, texts(aliases, root[0])))
 
 
-def fixed_index_rank(node, aliases):
+def split_index(node):
     items = []
     while isinstance(node, ast.Subscript) and not string_key(node.slice):
         items[:0] = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
         node = node.value
+    return node, tuple(items)
+
+
+def project(sources, key):
+    if not sources or not all(s.fields for s in sources):
+        return None
+    if number(key, (int,)):
+        i = ast.literal_eval(key)
+        return frozenset(v for s in sources if -len(s.fields) <= i < len(s.fields) for v in s.fields[i])
+    return frozenset(v for s in sources for field in s.fields for v in field)
+
+
+def fixed_index_rank(node, aliases):
+    node, items = split_index(node)
     root = ast.unparse(node)
-    origins = aliases.get(root, frozenset()) - {""}
+    sources = aliases.get(root, ())
+    if items and not (BODIES.search(root) or COLUMNS.search(root)):
+        fields = project(sources, items[0])
+        if fields is not None:
+            sources, items = fields, items[1:]
+    origins = {s.text for s in sources if s.text}
     names = (n.id for n in ast.walk(node) if isinstance(n, ast.Name))
-    text = " ".join([root, *(value for name in names for value in aliases.get(name, ()))])
+    text = " ".join([root, *origins, *(s for name in names if name != root for s in texts(aliases, name))])
     body, column = BODIES.search(text), COLUMNS.search(text)
     if not items or not (body or column):
         return 0
     if root.endswith(".shape") or origins and all(v.endswith(".shape") for v in origins):
         return 0
-    if len(items) == 1 and origins and all(v.startswith(("zip(", "enumerate(")) and v.endswith(")[_]") for v in origins):
-        return 0
-    limits = "limits" in text
-    first = 0 if any(re.search(r"""(?<!['"])\]$""", value) for value in origins) else 1
-    selected = items[first:-1] if body or limits else []
+    limits = "limits" in text and not any(
+        (len(idx) >= 3 or any(getattr(i, "value", None) is Ellipsis for i in idx[:-1])) and not isinstance(idx[-1], ast.Slice)
+        for idx in (s.indices for s in sources))
+    first = 0 if any(s.indices for s in sources) else 1
+    selected = list(items[first:-1]) if body or limits else []
+    if limits and len(items) == 1:
+        selected.extend(s.indices[1] for s in sources if s.is_limit_pair())
     pose = not column and ast.unparse(items[-1]) in (":3", "0:3", "3:", "3:7")
-    if not pose and (len(items) == 1 or not limits or any(COLUMNS.search(v) and "limits" not in v for v in origins)):
+    selector = limits and (len(items) > 1 or origins and all(s.is_limit_pair() for s in sources if s.text))
+    if not pose and (not selector or any(COLUMNS.search(v) and "limits" not in v for v in origins)):
         selected.append(items[-1])
     for index in selected if body else ():
         if configuration(ast.unparse(index), aliases):
@@ -121,7 +170,7 @@ def fixed_index_rank(node, aliases):
             return len(items)
         if isinstance(index, ast.Call) and getattr(index.func, "attr", None) == "get" and index.args and root_body(index.args[0], aliases):
             return len(items)
-        if isinstance(index, ast.Name) and any(s.endswith("['arm']") for s in aliases.get(index.id, ())):
+        if isinstance(index, ast.Name) and any(s.endswith("['arm']") for s in texts(aliases, index.id)):
             return len(items)
     bounds = (b for i in selected for b in ((i.lower, i.upper) if isinstance(i, ast.Slice) else (i,)))
     return len(items) if any(number(bound, (int,)) for bound in bounds) else 0
@@ -198,22 +247,24 @@ def loader_symbols(path, tree):
         for child in ast.iter_child_nodes(node):
             collect(child, scope)
 
-    def symbol(node):
-        callee = symbol(node.func) if isinstance(node, ast.Call) else set()
+    def symbol(node, aliases=None):
+        callee = symbol(node.func, aliases) if isinstance(node, ast.Call) else set()
+        if aliases and isinstance(node, ast.Name) and node.id in aliases:
+            return names.get(node.id, set()).union(*(names.get(s, ()) for s in texts(aliases, node.id)))
         match node:
             case ast.Call() if callee & {"import_module", "__import__"}:
                 name = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
                 if isinstance(name, ast.Constant) and name.value in modules:
                     return {name.value}
             case ast.Call(args=[obj, ast.Constant(value=str(key)), *_]) if "getattr" in callee:
-                return symbol(ast.Attribute(obj, key, ast.Load()))
+                return symbol(ast.copy_location(ast.Attribute(obj, key, ast.Load()), node), aliases)
             case ast.Subscript(value=ast.Attribute(attr="modules"), slice=key) if getattr(key, "value", module) in (module, "__main__"):
                 return {"__main__"}
             case ast.Call(args=[owner, *_]) | ast.Subscript(value=owner) | ast.Attribute(value=owner, attr="__dict__"):
-                if (not isinstance(node, ast.Call) or callee & {"getattr", "vars"}) and symbol(owner) & modules:
-                    raise AssertionError(f"Indirect loader {ast.unparse(node)}")
+                if (not isinstance(node, ast.Call) or callee & {"getattr", "vars"}) and symbol(owner, aliases) & modules:
+                    raise AssertionError(f"{path}:{node.lineno} indirect loader {ast.unparse(node)}")
             case ast.Attribute(value=obj, attr=key):
-                owner = symbol(obj)
+                owner = symbol(obj, aliases)
                 if "importlib" in owner and f"importlib.{key}" in modules:
                     return {f"importlib.{key}"}
                 if "__main__" in owner or ast.unparse(obj).split(".")[-1] == module.split(".")[-1]:
@@ -231,14 +282,30 @@ def loader_symbols(path, tree):
     return symbol
 
 
+def literal_text(node):
+    match node:
+        case ast.Constant(value=str(value)):
+            return value
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            a, b = literal_text(left), literal_text(right)
+            if a is not None and b is not None:
+                return a + b
+        case ast.Call(func=ast.Attribute(value=obj, attr="strip"), args=[], keywords=[]):
+            if (text := literal_text(obj)) is not None:
+                return text.strip()
+    return None
+
+
 def root_body(node, aliases):
     if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        if (fields := project(aliases.get(node.value.id), node.slice)) is not None:
+            return any(s.text == "'arm'" for s in fields)
         node = node.value
     if isinstance(node, ast.Name):
-        return "'arm'" in aliases.get(node.id, ())
+        return "'arm'" in texts(aliases, node.id)
     parts = ast.iter_child_nodes(node) if isinstance(node, (ast.JoinedStr, ast.FormattedValue)) else getattr(node, "elts", ())
     parts = (node.body, node.orelse) if isinstance(node, ast.IfExp) else parts
-    return getattr(node, "value", None) == "arm" or any(root_body(p, aliases) for p in parts)
+    return literal_text(node) == "arm" or any(root_body(p, aliases) for p in parts)
 
 
 def scan(path, source, reviews=REVIEWS):
@@ -246,55 +313,71 @@ def scan(path, source, reviews=REVIEWS):
     symbol = loader_symbols(path, tree := ast.parse(source, path))
     seen, sites, deferred = Counter(), [], [(tree, {})]
 
-    def bind(target, value, aliases, *, merge=False, inputs=None):
-        inputs = aliases.copy() if inputs is None else inputs
-        if isinstance(value, ast.IfExp):
-            bind(target, value.body, aliases, merge=merge, inputs=inputs)
-            bind(target, value.orelse, aliases, merge=True, inputs=inputs)
-        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
-            for name, item in zip(target.elts, value.elts):
-                bind(name, item, aliases, merge=merge, inputs=inputs)
-        elif isinstance(target, ast.Name):
-            prior = aliases.get(target.id, frozenset()) if merge else frozenset()
-            name = ""
-            match value:
-                case ast.Dict(keys=keys, values=values):
-                    sources = (ast.unparse(v) for k, v in zip(keys, values) if k is None or isinstance(v, (ast.Attribute, ast.Subscript)))
-                    mapping = target.id != "body" or not keys or not all(isinstance(v, ast.Constant) for v in values)
-                    origins = [target.id if mapping else "", *(s for key in sources for s in inputs.get(key, (key,)))]
-                    name = target.id if CONFIG.search(target.id) else next((s for s in origins if BODY_LOOKUP.search(s)), "{}")
-                case (ast.List() | ast.Tuple() | ast.Set() | ast.JoinedStr() | ast.Subscript()) if root_body(value, inputs):
-                    name = "'arm'"
-                case (ast.Subscript(value=obj, slice=key) |
-                      ast.Call(func=ast.Attribute(value=obj, attr="get"), args=[key, *_])) if root_body(key, inputs):
-                    owner = ast.unparse(obj)
-                    name = "" if configuration(owner, inputs) else f"{owner}['arm']"
-                case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value="arm"):
-                    name = ast.unparse(value)
-                case ast.Call(func=ast.Name() as fn, args=[item, *_]) if symbol(fn) & {"copy", "clone"}:
-                    name = ast.unparse(item)
-                case ast.Call(func=ast.Attribute(value=owner, attr="clone" | "detach" | "copy")):
-                    free_function = value.args and ast.unparse(owner) in ("torch", "copy", "np", "numpy")
-                    name = ast.unparse(value.args[0] if free_function else owner)
-                case ast.Call(func=ast.Attribute(attr="get"), args=[(ast.Constant() | ast.JoinedStr()) as key, *_]):
-                    name = f"[{ast.unparse(key)}]"
-            root = re.match(r"^\w+", name)
-            if root and not (isinstance(value, ast.Dict) or BODIES.search(name) or COLUMNS.search(name)):
-                sources = inputs.get(root[0], (root[0],))
-                aliases[target.id] = prior.union((s or root[0]) + name[root.end():] for s in sources)
+    def rows(sources):
+        for source in sources:
+            if source.row:
+                yield Origin("", fields=source.row)
+            elif source.fields:
+                for field in source.fields:
+                    yield from field
             else:
-                aliases[target.id] = prior.union((name,))
+                yield Origin(source.text, (*source.indices, ast.Name("_")))
 
-    def bind_iteration(target, iterable, aliases, inputs):
-        match iterable, getattr(target, "elts", ()):
-            case ast.Call(func=ast.Name(id="enumerate"), args=[items, *_]), [_, row]:
-                bind_iteration(row, items, aliases, inputs)
-            case ast.Call(func=ast.Name(id="zip"), args=streams), [_, *_] as variables:
-                for variable, stream in zip(variables, streams):
-                    bind_iteration(variable, stream, aliases, inputs)
-            case _:
-                for i, item in enumerate(getattr(iterable, "elts", [ast.Subscript(iterable, ast.Name("_"))])):
-                    bind(target, item, aliases, merge=i > 0, inputs=inputs)
+    def resolve(value, inputs, *, preserve=False):
+        if isinstance(value, ast.IfExp):
+            return resolve(value.body, inputs, preserve=preserve) | resolve(value.orelse, inputs, preserve=preserve)
+        name = ast.unparse(value) if preserve else ""
+        indices = ()
+        match value:
+            case ast.Dict(keys=keys, values=values):
+                sources = (ast.unparse(v) for k, v in zip(keys, values) if k is None or isinstance(v, (ast.Attribute, ast.Subscript)))
+                origins = (s for key in sources for s in (texts(inputs, key) if key in inputs else (key,)))
+                return frozenset({Origin(next((s for s in origins if BODY_LOOKUP.search(s)), "{}"), mapping=value)})
+            case ast.List() | ast.Tuple():
+                fields = tuple(resolve(v, inputs) for v in value.elts)
+                return frozenset({Origin("'arm'" if root_body(value, inputs) else "", fields=fields)})
+            case ast.Call(func=ast.Name(id="zip" | "enumerate" as func), args=streams) if streams:
+                data = streams if func == "zip" else streams[:1]
+                row = tuple(frozenset(rows(resolve(stream, inputs, preserve=True))) for stream in data)
+                if func == "enumerate":
+                    row = (frozenset({Origin("")}), *row)
+                return frozenset({Origin("", row=row)})
+            case ast.Call() if (modules := symbol(value, inputs)):
+                return frozenset(Origin(m) for m in modules)
+            case ast.Subscript(value=ast.Name(id=key), slice=index) if (fields := project(inputs.get(key), index)) is not None:
+                return fields
+            case ast.Call() | ast.BinOp() | ast.Set() | ast.JoinedStr() | ast.Subscript() if root_body(value, inputs):
+                name = "'arm'"
+            case (ast.Subscript(value=obj, slice=key) |
+                  ast.Call(func=ast.Attribute(value=obj, attr="get"), args=[key, *_])) if root_body(key, inputs):
+                owner = ast.unparse(obj)
+                name = "" if configuration(owner, inputs) else f"{owner}['arm']"
+            case ast.Name(id=key) if key in inputs and not (BODIES.search(key) or COLUMNS.search(key)):
+                return frozenset(s if s.text or s.fields or s.row else Origin(key, s.indices) for s in inputs[key])
+            case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value="arm"):
+                name = ast.unparse(value)
+                _, indices = split_index(value)
+            case ast.Call(func=ast.Name(id="reversed"), args=[items]):
+                return resolve(items, inputs, preserve=True)
+            case ast.Call(func=ast.Name() as fn, args=[item, *_]) if symbol(fn, inputs) & {"copy", "clone"}:
+                return resolve(item, inputs, preserve=True)
+            case ast.Call(func=ast.Attribute(value=owner, attr="clone" | "detach" | "copy" | "reshape" | "astype" | "view" | "cpu" | "numpy" | "float" | "to")):
+                free_function = value.args and ast.unparse(owner) in ("torch", "copy", "np", "numpy")
+                return resolve(value.args[0] if free_function else owner, inputs, preserve=True)
+            case ast.Call(func=ast.Attribute(attr="get"), args=[(ast.Constant() | ast.JoinedStr()) as key, *_]):
+                name = f"[{ast.unparse(key)}]"
+        root = re.match(r"^\w+", name)
+        if root and root[0] in inputs and not (BODIES.search(name) or COLUMNS.search(name)):
+            return frozenset(Origin((s.text or root[0]) + name[root.end():], s.indices + indices) for s in inputs[root[0]])
+        return frozenset({Origin(name, indices)})
+
+    def bind(target, sources, aliases):
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for i, part in enumerate(target.elts):
+                fields = (s.fields[i] for s in sources if len(s.fields) > i)
+                bind(part, frozenset().union(*fields) or frozenset({Origin("")}), aliases)
+        elif isinstance(target, ast.Name):
+            aliases[target.id] = frozenset(s.bound_to(target.id) for s in sources)
 
     def join(target, other):
         for name, origins in other.items():
@@ -308,7 +391,7 @@ def scan(path, source, reviews=REVIEWS):
             before = aliases.copy()
             if not isinstance(node, ast.While):
                 visit(node.target, aliases, function, node, ignore_width)
-                bind_iteration(node.target, node.iter, aliases, before)
+                bind(node.target, frozenset(rows(resolve(node.iter, before, preserve=True))), aliases)
             if isinstance(node, ast.comprehension):
                 for condition in node.ifs:
                     visit(condition, aliases, function, node, ignore_width)
@@ -320,14 +403,14 @@ def scan(path, source, reviews=REVIEWS):
                     visit(statement, aliases, function, node)
             return
         if isinstance(node, ast.withitem) and node.optional_vars:
-            bind(node.optional_vars, node.context_expr, aliases)
+            bind(node.optional_vars, resolve(node.context_expr, aliases), aliases)
         targets = ()
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             ignore_width |= parent is tree and len(targets) == 1 and (path, ast.unparse(targets[0])) in NOT_WIDTHS
         ignore_width |= isinstance(node, ast.keyword) and node.arg in ("num_envs", "figsize", "eef_subtask_constraint_tuple")
         ignore_width |= isinstance(parent, ast.Slice) and parent.upper is node and ast.unparse(parent) == "3:7"
-        loaders = symbol(node) & LOADERS
+        loaders = symbol(node, aliases) & LOADERS
         if loaders and not isinstance(getattr(node, "ctx", None), ast.Store):
             if isinstance(parent, ast.Call) and parent.func is node:
                 args = [*parent.args, *(kw.value for kw in parent.keywords)]
@@ -341,9 +424,9 @@ def scan(path, source, reviews=REVIEWS):
         if isinstance(node, (ast.Call, ast.Subscript, ast.keyword, ast.Compare)):
             target = node.func if isinstance(node, ast.Call) else node.value if isinstance(node, ast.Subscript) else node
             names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name) and (n.id.endswith("_names") or not root_body(n, aliases))]
-            keys = {name for name in names if any(re.search(r"""\[['"]|\{\}""", s) for s in aliases.get(name, ()))}
+            keys = {name for name in names if any(re.search(r"""\[['"]|\{\}""", s) for s in texts(aliases, name))}
             lookup = " ".join([*(k for k in names if k.endswith("_names") or k not in keys),
-                               *(s for k in names for s in aliases.get(k, ())),
+                               *(s for k in names for s in texts(aliases, k)),
                                *(n.attr for n in ast.walk(target) if isinstance(n, ast.Attribute)),
                                target.arg if isinstance(target, ast.keyword) and target.arg else ""])
             args = [a.value if isinstance(a, ast.keyword) else a for a in ast.iter_child_nodes(node)]
@@ -405,9 +488,11 @@ def scan(path, source, reviews=REVIEWS):
             pairs = zip(positional[len(positional) - len(node.defaults):], node.defaults)
             for arg, value in (*pairs, *zip(node.kwonlyargs, node.kw_defaults)):
                 if value is not None:
-                    bind(ast.Name(arg.arg), value, aliases, inputs=inputs)
-        for target in targets:
-            bind(target, node.value, aliases)
+                    bind(ast.Name(arg.arg), resolve(value, inputs), aliases)
+        if targets:
+            sources = resolve(node.value, aliases)
+            for target in targets:
+                bind(target, sources, aliases)
 
     for scope in deferred:
         visit(*scope)
@@ -429,6 +514,71 @@ class RobotNamesTest(unittest.TestCase):
         self.assertFalse(scan("simscale/robot/manipulator.py", 'f"{side}_arm"'))
         self.assertFalse(scan(NUMERICS, "DAMPING_RETRIES = 6", ()))
         self.assertTrue(scan(NUMERICS, "def f(): DAMPING_RETRIES = 6", ()))
+
+    def test_saved_vectors_and_body_names(self):
+        for source in (
+            "pair = (actions, aux)\nvalues, other = pair\nvalues[:, 2]",
+            "pair = (aux, actions)\nsaved = pair\nother, values = saved\nvalues[:, 2]",
+            "pairs = zip(ids, actions)\n[row[2] for i, row in pairs]",
+            "values = actions\npairs = zip(ids, values)\nvalues = labels\nfor i, row in pairs: row[2]",
+            *(f"values = actions.{op}\nvalues[:, 2]" for op in (
+                "reshape(batch, width)", "astype(float)", "numpy().copy()", "to('cpu').clone()", "view(-1, width)", "float()", "to('cpu')")),
+            "bodies = load()\nids = bodies\nids['arm']", "bodies, other = {'arm': 1}, None\nbodies['arm']",
+            "pair = (None, {'arm': 1})\nother, body_ids = pair\nbody_ids['arm']",
+            "v = actions\nvalues = v.numpy().copy()\nvalues[:, 2]",
+            "for row in reversed(actions): row[2]", "v = actions\nfor row in reversed(v): row[2]",
+            "v = actions.cpu().numpy()\nv[:, 2]",
+            "for i, row in enumerate(actions.float()): row[2]",
+            "values = robot.data.joint_pos.torch.cpu()\nvalues[:, 2]",
+            "row = joint_pos_limits[i]\nrow[2]",
+            *(f"lower = joint_pos_limits[{axes}, 0]\nlower[:, 2]" for axes in ("...", ":, :")),
+            "bounds = joint_pos_limits[i, 2]\nbounds[0]", "bounds = joint_pos_limits[i][-2]\nbounds[1]",
+            "pair = (actions, labels)\nvalues = pair[0]\nvalues[:, 2]", "pair = (actions, labels)\npair[-2][:, 2]",
+            "bounds = joint_pos_limits[i, j] if limited else actions[i]\nbounds[0]",
+            "robot.body_names.index('arm'.strip())", "robot.body_names.index('arm' + '')",
+            "name = ' arm '.strip()\nrobot.body_names.index(name)",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(scan("scripts/test.py", source))
+        for source in (
+            "pair = (actions, labels)\nvalues, other = pair\nother[:, 2]",
+            "pairs = zip(ids, actions)\nfor i, row in pairs: i[2]",
+            "pair = (actions, labels)\npair[-1][:, 2]",
+            "keys = ['arm', 'tool']\nrobot.body_names.index(keys[1])",
+            "cfg = load()\nc = cfg\nidx = c['arm']\nbody_pos_w[:, idx]",
+            "lower = joint_pos_limits[..., 0]\nlower[i]",
+            *(f"bounds = joint_pos_limits[{axes}, :]\nbounds[:, j, 1]" for axes in ("...", ":, :")),
+            "body, other = {'arm': 1}, None\nbody['arm']", "pair = (None, {'arm': 1})\nother, cfg = pair\ncfg['arm']",
+            "values = summary(actions)\nvalues[:, 2]",
+            "for row in reversed(labels): row[2]",
+            "values = labels.to('cpu').clone()\nvalues[:, 2]", "values = labels.astype(float)\nvalues[:, 2]",
+            "bounds = joint_pos_limits[i, j]\nbounds[0]", "bounds = joint_pos_limits[i, j]\nsaved = bounds\nsaved[-1]",
+            "robot.body_names.index('arm' + 's')", "robot.body_names.index('farm'.strip())",
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(scan("scripts/test.py", source))
+
+    def test_limit_slice_locations(self):
+        for batch in ("i", ":"):
+            self.assertEqual(scan("scripts/test.py", f"bounds = joint_pos_limits[{batch}, :2, :]\nbounds[:, 0]"), [1])
+        self.assertEqual(scan("scripts/test.py", "bounds = joint_pos_limits[:, :6]\nbounds[..., 1]"), [1])
+
+    def test_module_bindings(self):
+        call = "getattr(runner, 'run_' + 'path')('scripts/checks/check_yam_demos.py')"
+        for source in (
+            f"runner, other = runpy, None\n{call}",
+            f"pair = (None, runpy)\nother, runner = pair\n{call}",
+            f"pair = (runpy, None)\nrunner = pair[0]\n{call}",
+            f"import importlib\ndef run(runner=importlib.import_module('runpy')): {call}\nrun()",
+            f"def run(runner=runpy): {call}\nrun()",
+            f"def run(*, runner=runpy): {call}\nrun()",
+        ):
+            line = source.partition(call)[0].count("\n") + 2
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, rf"simscale/robot/robot\.py:{line} indirect loader"):
+                scan("simscale/robot/robot.py", "import runpy\n" + source)
+        self.assertFalse(scan("scripts/test.py", f"def run(runner=logger): {call}\nrun()"))
+        with self.assertRaisesRegex(AssertionError, "scripts/test.py:2 indirect loader"):
+            scan("scripts/test.py", "import runpy\nload = getattr(runpy, '__dict__')['run_path']\nload(path)")
 
     def test_alias_paths(self):
         for source in ("keys = ['arm']\nfor k in keys: robot.find_bodies(k)", "keys = ['arm']\nrobot.find_bodies(keys[0])",
