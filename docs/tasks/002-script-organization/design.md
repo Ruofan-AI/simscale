@@ -125,8 +125,9 @@ Match the 14 exported positions to live positions by name and preserve file orde
 
 Require each saved capture to be a nonblack RGB PNG 64 pixels wide and 64 pixels high.
 Require each policy camera observation to be nonblack RGB of shape `(1, 64, 64, 3)` on every step.
-Keep the overlay observer subscribed through the renders after the final step and through image save.
-At save, compare the latest top camera render time to simulation time exactly.
+In each of the 50 overlay episodes, keep the observer subscribed through the last stabilization step.
+Maintain that subscription through all subsequent renders and the image save for that episode.
+At each of the 50 saves, compare the latest top camera render time to simulation time exactly.
 Copy live RGB pixels and poses at save.
 Compare both the supplied image and the decoded PNG to the copied pixels.
 For the instrumented benchmark, copy the top camera pixels at the end of warmup.
@@ -556,7 +557,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. Test a render after the final step that changes the timestamp before image save. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
+| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. Test all 50 saves. For each episode in turn, change only the top camera timestamp after its last stabilization step and before save. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
 | 002.15.2 | T24. The overlay check requires exact equality with live poses at capture for position in meters, unitless quaternion components and yaw in radians. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
 | 002.15.3 | T35. The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
 | 002.15.4 | T36. The overlay check rejects any decoded PNG pixel difference from the live capture. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
