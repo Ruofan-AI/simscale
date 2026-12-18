@@ -4,7 +4,7 @@
 
 - Install Isaac Sim only with `uv`, from `pyproject.toml` and `uv.lock`.
 - In `pyproject.toml`, allow only Python 3.12. Isaac Sim needs it.
-- Isaac Sim starts only after the human accepts the NVIDIA EULA in their own environment. The acceptance is the `OMNI_KIT_ACCEPT_EULA` variable, or the `EULA_ACCEPTED` file of the `isaacsim` package. Each checkout and each git worktree has its own project environment. Before you run Isaac Sim in a checkout or worktree, check that the acceptance holds there. When it is not accepted, ask the human to accept it. Never accept it for anyone, and never commit the acceptance.
+- Isaac Sim starts only after the human accepts the NVIDIA EULA in their own environment. The acceptance is the `OMNI_KIT_ACCEPT_EULA` variable, or the `EULA_ACCEPTED` file of the `isaacsim` package. Each checkout and each git worktree has its own project environment. Before you run Isaac Sim in a checkout or worktree, check that the acceptance holds there. When it is not accepted, ask the human to accept it. Never accept it for anyone, and never commit the acceptance. In CI, the acceptance is the `OMNI_KIT_ACCEPT_EULA` repository variable. Set it only when the human confirms that they accept the EULA.
 
 ## Code
 

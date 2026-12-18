@@ -90,14 +90,14 @@ Make the code correct first, then small, then fast. Follow the names and pattern
 - Test what a user of the code can see. Take each expected value from the requirement, not from the code.
 - Make each test repeatable. Set the random seeds. State each tolerance with its unit. Use no network. Read the wall clock only in a check that measures run time.
 - A test that changes files, git branches, or git tags makes each change inside a new temporary folder. Before each change, the test checks that its target is inside that folder. When it is not, the test fails.
-- Before each commit, run the checks that the `docs/agents/` file for your work names. Until the repo has CI, also run each check in the repo that tests a file in the commit. When the commit changes code, a test, configuration, or an asset, run every check in the repo.
+- Before each commit, run the checks that the `docs/agents/` file for your work names. Also run each check in the repo that tests a file in the commit. When the commit changes code, a test, configuration, or an asset, run every check in the repo.
 - Weaken a check only after the human confirms it. Quote the confirmation in the PR. Examples of weakening are a suppression comment, a skipped test, a skipped hook, and a wider tolerance.
 
 ## Pull requests
 
 - Put one change in one PR. Keep a PR at 300 lines of code or fewer. `docs/agents/workflow.md` says how to count them, and when the human can allow more.
 - Only the human merges a PR. Never push to `main`.
-- Say that a PR is ready only when each check passes at its head commit. When the repo has CI, GitHub must show each pass.
+- Say that a PR is ready only when each check passes at its head commit. When CI runs a check, GitHub must show its pass.
 - Start each PR comment that you post with the line `Agent comment`. It tells readers that the comment is not from the human.
 
 ## Safety
