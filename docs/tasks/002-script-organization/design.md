@@ -152,6 +152,18 @@ In benchmark repeat mode, require two successful invocations.
 ## Checks
 
 Each proposed command selects a test method by name or runs its full test file.
+
+In 002.1, set `fetch-depth` to `0` in the CI unit test job.
+Before unit test discovery, verify that Git can read the reference and production commits.
+Use the full commit IDs from the PRD.
+Before unit test discovery, prepare the locked dependencies for both the reference and the revision under test.
+For each revision, include the root project and `packages/robot_control`.
+Include the build dependencies needed for offline installation in temporary checkouts.
+Keep network access in setup only.
+Apply the same prerequisites to local runs.
+Run unit tests and their child processes offline.
+If a required commit or dependency is missing, fail the check.
+
 Validate CLI behavior against the pinned reference in temporary checkouts under matching paths and environments.
 Run the real commands when comparing help and observable statuses.
 For `scripts/run_yam_hardware.py`, use the `packages/robot_control` project environment in each checkout.
@@ -287,10 +299,11 @@ Verify each test fails on the behavior it must reject.
 
 ### 002.1 Record the command interface
 
-Branch `task/002.1-command-interface`. Estimate 230 lines.
+Branch `task/002.1-command-interface`. Estimate 250 lines.
 
 Files:
 
+- `.github/workflows/ci.yml`
 - `tests/test_script_cli.py`
 
 | ID | Criterion | Check |
@@ -298,6 +311,8 @@ Files:
 | 002.1.1 | T1. At each original path, help succeeds and matches the reference in the environments under Checks. Include replay's `--write-golden --help`. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_help` |
 | 002.1.2 | T2. The parsed arguments for public and hidden options match R1, including defaults. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_arguments` |
 | 002.1.3 | T3. Exit statuses match R1 for success, argument errors, existing directories and subprocess failures. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_status` |
+| 002.1.4 | Git can read both pinned commits without network access. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_pinned_commits` |
+| 002.1.5 | In each command checkout, the root and hardware environments load that checkout's packages offline. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_offline_projects` |
 
 ### 002.2 Share output directory validation
 
