@@ -1,0 +1,41 @@
+name: CI
+
+on: push
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PINNED_UV_VERSION: "0.13.10"
+
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [".", "packages/joylo", "packages/robot_control"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.PINNED_UV_VERSION }}
+          enable-cache: false
+      - run: uv lock --check
+        working-directory: ${{ matrix.project }}
+
+  unittest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.PINNED_UV_VERSION }}
+          enable-cache: false
+      - run: uv run --locked python -m unittest discover -s tests
+        env:
+          OMNI_KIT_ACCEPT_EULA: ${{ vars.OMNI_KIT_ACCEPT_EULA }}
