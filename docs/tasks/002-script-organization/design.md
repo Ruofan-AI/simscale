@@ -51,10 +51,14 @@ When a production command starts the app during import, retain the module object
 If import fails after the module starts the app, close it with the failure status.
 Preserve replay's early help behavior and dispatch golden writes before any production import.
 
-For regular output, resolve the requested directory before launch.
+For regular output, resolve only the parent of the requested directory before launch.
+Append the final component without resolving it.
 Reject the golden directory and its descendants.
 Create the new directory before launch.
 Retain the reference's error status for an existing directory.
+In 002.2, test a dangling symbolic link as the final component outside the golden directory.
+Require the reference's nonzero exit status and no launch.
+Check that the link remains unchanged and its target remains absent.
 Let each internal worker declare its intermediate outputs and leave final comparisons to its caller.
 
 ## Module boundaries
@@ -121,7 +125,8 @@ Match the 14 exported positions to live positions by name and preserve file orde
 
 Require each saved capture to be a nonblack RGB PNG 64 pixels wide and 64 pixels high.
 Require each policy camera observation to be nonblack RGB of shape `(1, 64, 64, 3)` on every step.
-Compare overlay render time to simulation time exactly.
+Keep the overlay observer subscribed through the renders after the final step and through image save.
+At save, compare the latest top camera render time to simulation time exactly.
 Copy live RGB pixels and poses at save.
 Compare both the supplied image and the decoded PNG to the copied pixels.
 For the instrumented benchmark, copy the top camera pixels at the end of warmup.
@@ -135,6 +140,9 @@ Keep the separate standalone capture and require two successful invocations in b
 Each proposed command selects a test method by name or runs its full test file.
 Validate CLI behavior against the pinned reference in temporary checkouts under matching paths and environments.
 Run the real commands when comparing help and observable statuses.
+For `scripts/run_yam_hardware.py`, use the `packages/robot_control` project environment in each checkout.
+For the other commands, use each checkout's root project environment.
+Require both help invocations to exit zero and print nonempty help before comparing their output.
 Use controlled launch and subprocess boundaries to record arguments, defaults, launch order, and close statuses.
 For an existing directory, require the same nonzero status as the reference and no simulator launch.
 Use real NPZ, HDF5, Parquet and PNG fixture files for invalid output tests.
@@ -272,7 +280,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 002.1.1 | T1. At each original path, help matches the reference under equivalent paths and environments, including replay's `--write-golden --help`. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_help` |
+| 002.1.1 | T1. At each original path, help succeeds and matches the reference in the environments under Checks. Include replay's `--write-golden --help`. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_help` |
 | 002.1.2 | T2. The parsed arguments for public and hidden options match R1, including defaults. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_arguments` |
 | 002.1.3 | T3. Exit statuses match R1 for success, argument errors, existing directories and subprocess failures. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_status` |
 
@@ -299,6 +307,7 @@ Files:
 | 002.2.1 | T8. Each of the nine checks accepts a new output directory outside the golden directory. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_new_directory` |
 | 002.2.2 | T9. Each of the nine checks rejects an existing output directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_existing_directory` |
 | 002.2.3 | T10. Each of the nine checks rejects an output path inside the golden directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_golden_directory` |
+| 002.2.4 | Each of the nine checks rejects a dangling final symbolic link outside the golden directory before launch. The link stays unchanged and the target stays absent. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_dangling_link` |
 
 ### 002.3 Isolate golden workers
 
@@ -547,7 +556,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
+| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. Test a render after the final step that changes the timestamp before image save. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
 | 002.15.2 | T24. The overlay check requires exact equality with live poses at capture for position in meters, unitless quaternion components and yaw in radians. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
 | 002.15.3 | T35. The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
 | 002.15.4 | T36. The overlay check rejects any decoded PNG pixel difference from the live capture. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
