@@ -72,8 +72,9 @@ Leave the golden files and the contents of `.pending` intact on refusal.
 - If a replacement fails, roll back any completed replacements.
 - After all replacements, compare production code again. If it differs, roll back the replacements.
 - If publication fails, exit nonzero. On rollback, restore previous files and remove newly created files.
-- Unless rollback fails, remove the current update's `.pending` directory before releasing the lock.
 - If rollback fails, keep `.pending` with the remaining backups and report its location.
+- Unless rollback fails, attempt to remove the current update's `.pending` directory before releasing the lock.
+- If removal fails, release the lock and exit nonzero. If the final production comparison succeeded, keep the published outputs.
 - Exit zero only after publishing every expected output and passing the final comparison.
 
 For T34 and T42, use a temporary checkout with no pending update and no file system errors.
@@ -112,6 +113,12 @@ On that step, require a positive camera counter after reset, even if the previou
 
 Require exactly three cameras in the policy check.
 On every step, require a nonblack RGB observation of shape `(1, 64, 64, 3)` from each policy camera.
+For overlays and the instrumented benchmark, require exactly three cameras including `top_camera`.
+
+For the viewport check, require exactly three viewports in top, left wrist and right wrist order.
+On every step, check the camera paths against `CAMERAS` in the reference `scripts/checks/check_yam_viewports.py`.
+Require a USD camera at each of those paths on every step.
+
 Check saved captures for overlays, the standalone benchmark command and the instrumented benchmark.
 Require a PNG in RGB mode with a width and height of 64 pixels each.
 Reject an all-black capture even when its pixels match the live image.
@@ -119,11 +126,19 @@ For overlays, compare the image at save and the decoded PNG with the live top ca
 For the instrumented benchmark, compare the decoded PNG with the top camera pixels at the end of warmup.
 Require exact RGB equality in each comparison.
 
+For overlays, require exactly 50 entries in the `episodes` list in `manifest.json`.
+Require each entry's `episode_index` and `seed` to equal its zero-based position in the list.
+Match each `image` to the corresponding saved path, from `top_camera/episode_000.png` through `top_camera/episode_049.png` in order.
+
+For the instrumented benchmark, request one warmup step followed by two timed steps.
+Check that the environment completes exactly three steps in total.
+
 ### LeRobot and demo replay for R3 and R8
 
 The two replay commands in this section and its criteria are `check_yam_lerobot.py` and `check_yam_demos.py`.
 Apply these requirements in all four modes. Exit nonzero on any validation failure.
 For LeRobot only, require the input recording to match Git blob `51ff33cc01f18611939bf5f74e061a9d4b9c8a86` before replay or golden worker launch.
+For each LeRobot run, use those verified bytes for the source actions, replay and any golden worker.
 
 Use the actions from source episodes 0, 1 and 2 in order.
 Require exactly one replay step per source action, with recording active at each step.
@@ -226,7 +241,7 @@ Reject any empty file in the demo export.
 | T60 | With `--output-dir`, both replay commands accept correctly reordered position columns with matching names and values. | command |
 | T61 | Both replay commands exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | command |
 | T62 | Before the first replacement, `.pending` exists and contains a backup of every existing destination. | command |
-| T63 | After successful publication, failed staging or successful rollback, the writer removes its own `.pending` directory before releasing the lock. | command |
+| T63 | After successful publication, failure before replacement or successful rollback, the writer removes its own `.pending` before unlocking if the file system permits removal. | command |
 | T64 | After a failed rollback, subsequent comparisons and writes fail as specified in T53 and T54 until recovery clears `.pending`. | command |
 | T65 | The policy check rejects any camera count other than three. | command |
 | T66 | LeRobot rejects a recording that differs from the R8 blob before replay or golden worker launch. | command |
@@ -241,3 +256,14 @@ Reject any empty file in the demo export.
 | T75 | Demo export collection rejects any video feature count other than three. | command |
 | T76 | Demo export collection rejects missing or unexpected MP4 files for any episode or video feature. | command |
 | T77 | Demo export collection rejects any empty export file, including a file outside the MP4 set. | command |
+| T78 | If `.pending` removal fails after the final comparison succeeds, the writer keeps the published outputs, releases the lock and exits nonzero. | command |
+| T79 | While `.pending` remains after failed removal, comparisons and writes fail as specified in T53 and T54. | command |
+| T80 | If the original recording changes after verification, LeRobot still reads source actions from the verified bytes and replays those bytes. | command |
+| T81 | If the original recording changes after verification, the LeRobot golden worker receives the verified bytes. | command |
+| T82 | The overlay check and the instrumented benchmark reject any camera count other than three. | command |
+| T83 | With three cameras, the overlay check and the instrumented benchmark reject a missing `top_camera`. | command |
+| T84 | The viewport check rejects any viewport count other than three. | command |
+| T85 | The viewport check rejects a wrong camera path on any step, including swapped wrist cameras with advancing frame counters. | command |
+| T86 | The viewport check rejects a missing USD camera even when the viewport reports the correct path and its frame counter advances. | command |
+| T87 | The overlay check rejects an incorrect manifest entry count, episode index, seed or image path, even when pixels and poses match. | command |
+| T88 | The instrumented benchmark requests the R8 warmup and timed step counts and rejects any total other than three environment steps. | command |
