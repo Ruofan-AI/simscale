@@ -1,0 +1,614 @@
+# 002 Script organization design
+
+Reviewed against: `docs/tasks/002-script-organization/prd.md` 456e166f2e788515c74617e65b768a595c216f82
+
+## Answer
+
+Keep independent command entry points and give shared checks one implementation.
+Merge the 20 work items in number order.
+Keep the current paths and output formats throughout.
+Unless marked otherwise, the design and test names below are `proposed`.
+
+## Data shapes
+
+- Keep `Demo` as an enum with one value per demo task.
+  Resolve the recording, annotation, and asset paths from the selected value.
+- Use a frozen `FrameObservation` with the render product path and the exact render time as a rational number in seconds.
+  Keep the observations for the current step within the observer context.
+- Keep `Capture` with an owned RGB pixel array and owned poses.
+  Use meters for translation, unitless quaternion components, and radians for yaw derived from those poses.
+- Use a frozen `ReplayMeasurement` with an ordered tuple of joint names, episode lengths in frames, and an owned position array.
+  Use radians for arm joints and meters for finger joints.
+  Validate dimensions against the joint names and episode lengths at construction.
+- Keep expected outputs as a tuple of basenames.
+  Use the existing mutually exclusive parser flags to select compare, repeat, explicit output, or publication.
+
+## Designs compared
+
+`verified` at `cccdb03`. The demo and Mimic parents dispatch when the caller omits `--demo`.
+See `scripts/checks/check_yam_demos.py:95–96` and `scripts/checks/check_yam_mimic.py:183–184`.
+`verified` at `cccdb03`. The sysid parent dispatches when the caller omits `--side` (`scripts/checks/check_yam_sysid.py:76–78`).
+
+| Design | Cost |
+| --- | --- |
+| Independent main blocks with shared validation and subprocess helpers | `inferred` from the three dispatch conditions above. Each entry point keeps its worker dispatch and calls the same output directory validator. |
+| One driver for the nine checks with array outputs | `inferred` from the same three conditions. The driver needs separate handling for intermediate outputs, parent-only work and app cleanup. Those modes add options to the interface each command uses. |
+
+## Chosen design and why
+
+Use independent command entry points.
+Keep argument parsing with each command so its help, flag order, and error paths remain visible together.
+Use existing helpers for operations with the same inputs and effects across commands.
+Keep demo selection, Mimic operation selection, and sysid worker selection explicit.
+
+Each command has one module-level main block.
+Put simulator imports at module scope inside the guarded block after launch.
+Pass loaded modules, objects, or functions to support code that needs them.
+Start with a nonzero close status and set zero after validation and cleanup succeed.
+When a production command starts the app during import, retain the module object before execution.
+If import fails after the module starts the app, close it with the failure status.
+Preserve replay's early help behavior and dispatch golden writes before any production import.
+
+For regular output, resolve the requested directory before launch.
+Reject the golden directory and its descendants.
+Create the new directory before launch.
+Retain the reference's error status for an existing directory.
+Let each internal worker declare its intermediate outputs and leave final comparisons to its caller.
+
+## Module boundaries
+
+| Path | Ownership |
+| --- | --- |
+| `scripts/checks/check_common.py` | Common flags, output paths, array validation, golden locking, archive assembly, publication and rollback. Imports no simulator or project production code. |
+| `scripts/checks/demo_inputs.py` | Demo selection and paths to current input data. |
+| `scripts/checks/frame_observer.py` | Subscribes to render events and clears observations at step boundaries. Takes the active simulator event interface from the caller. |
+| `scripts/checks/check_yam_capture_support.py` | Checks PNGs, records live scene values and verifies camera captures and step counts. |
+| `scripts/checks/check_yam_replay_support.py` | Measures replay actions and live joints. Validates export metadata and tables. Preserves exported column order when writing comparison arrays. |
+| `simscale/configs/appearance.py` | Defines shared replay and Mimic generation options. Reuses the existing material switches and takes the command's existing help text where it differs. |
+
+Treat all support modules as import-only.
+Keep helpers with fixed YAM names or positions in direct `check_yam_*_support.py` files.
+Only exempt YAM checks import those helpers.
+The task 001 scanner continues to treat the common helper and baseline runner as shared code.
+The runner launches commands as subprocesses.
+
+Use one observer implementation for policy, replay, and captures.
+Track each required render product during each step.
+For terminal and truncated policy steps, keep evidence of a new render across reset and require a positive counter afterward.
+For other counter checks, require a strict increase.
+Viewports keep their own frame counter and check the ordered camera paths and USD camera prims each step.
+
+### Golden publication
+
+Keep the R6 production comparison and all three comparison points.
+Assemble the pinned production archive in a private directory.
+Copy only current check sources and demo inputs over the archive's check tree.
+Use the pinned archive paths for the project and its packages in workers and their children.
+Replace the inherited project search paths.
+Check import origins with a live checkout and editable install available.
+Use a worker bootstrap that removes live project paths and editable project finders before loading a check.
+Apply the same bootstrap to child interpreters.
+A missing module in the archive must fail without loading the live copy.
+For LeRobot, copy the input to a private file and verify the copy before launch.
+Use that file for source actions, replay, and the golden worker.
+
+Hold an exclusive directory lock across the production comparisons, worker run, output validation, publication, and any rollback.
+Hold a shared lock throughout comparisons with saved outputs.
+Check for an existing `.pending` after taking either lock.
+Validate every expected output and destination before replacement.
+Save each existing destination into the update's own `.pending` before replacing any file.
+Keep completed replacements in order so rollback can restore or remove them in reverse order.
+If rollback fails, preserve the remaining backups and report their path.
+If final comparison succeeds and cleanup fails, retain the new goldens and report failure.
+
+### Replay and capture validation
+
+Measure replay positions immediately before the step and copy them while measuring.
+Compare each step to its expected action and check that recording is active.
+Resolve metadata paths inside the export, check the exact file sets, and validate tables and both video metadata records.
+Match exported positions to live positions by name and preserve file order in the saved arrays.
+
+Compare overlay render time to simulation time exactly.
+Copy live RGB pixels and poses at save.
+Compare both the supplied image and the decoded PNG to the copied pixels.
+For the instrumented benchmark, copy the top camera pixels at the end of warmup.
+Compare them to the decoded PNG.
+Keep the separate standalone capture and require two successful invocations in benchmark repeat mode.
+
+## Checks
+
+Each proposed command selects a test method by name or runs its full test file.
+Validate CLI behavior against the pinned reference in temporary checkouts under matching paths and environments.
+Run the real commands when comparing help and observable statuses.
+Use controlled launch and subprocess boundaries to record arguments, defaults, launch order, and close statuses.
+For an existing directory, require the same nonzero status as the reference and no simulator launch.
+Use real NPZ, HDF5, Parquet and PNG fixture files for invalid output tests.
+
+For golden tests, use a temporary checkout with matching production from the pinned revision and the current checks.
+Use a child process that writes known outputs and reports its imports.
+Use real directory locks and process signals to coordinate competing attempts.
+Observe the lock state while paused at comparison, replacement and rollback.
+Inject filesystem errors at the named operation and compare the bytes and file sets before and after.
+After cleanup or rollback failure, run new read and write attempts against the same directory.
+Never use the repository's saved files as test destinations.
+
+The render tests change one observation at a time while other observations remain valid.
+Include a fresh render with an unchanged counter and an advancing counter without a fresh render.
+For save and export checks, change the actual file or the live input at the production boundary.
+Run the simulator baseline for successful runs of all ten commands.
+Use the affected baseline selection at the base and head of each simulator change.
+T20 names every required check so a missing command causes failure.
+The selected baseline excludes task 001's T11 test.
+When T11 is present, run it separately for each change to shared code.
+
+| ID | Check |
+| --- | --- |
+| T1 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_help` |
+| T2 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_arguments` |
+| T3 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_status` |
+| T4 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_main_blocks` |
+| T5 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_support_imports` |
+| T6 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_check_imports` |
+| T7 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_shared_operations` |
+| T8 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_new_directory` |
+| T9 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_existing_directory` |
+| T10 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_golden_directory` |
+| T11 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_module_scope` |
+| T12 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_import_order` |
+| T13 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_failed_import` |
+| T14 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_successful_close` |
+| T15 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_current_checks` |
+| T16 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_pinned_imports` |
+| T17 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_change_before_launch` |
+| T18 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_change_after_replace` |
+| T19 | proposed `uv run --locked python -m unittest discover -s tests -p test_recording_options.py` |
+| T20 | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_replay.py,check_yam_lerobot.py,check_yam_demos.py,check_yam_mimic.py,check_yam_sysid.py,check_yam_viewports.py,check_yam_teleop.py,check_yam_policy.py,check_yam_overlays.py,check_yam_benchmark.py` |
+| T21 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_repeat_difference` |
+| T22 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
+| T23 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
+| T24 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
+| T25 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_failed_check` |
+| T26 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_common_imports` |
+| T27 | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_module_globals` |
+| T28 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
+| T29 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_positive_reset_counter` |
+| T30 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_nonpositive_reset_counter` |
+| T31 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_saved_difference` |
+| T32 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_benchmark_repeat` |
+| T33 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_parent_imports` |
+| T34 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_publish_missing_and_existing` |
+| T35 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
+| T36 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
+| T37 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_warmup_png_pixels` |
+| T38 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_repeat_ignores_goldens` |
+| T39 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_output_ignores_goldens` |
+| T40 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_change_after_worker` |
+| T41 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_invalid_destinations` |
+| T42 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_reverted_edit` |
+| T43 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_black_png` |
+| T44 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_png` |
+| T45 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_policy_images` |
+| T46 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_invalid_arrays` |
+| T47 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_invalid_worker_outputs` |
+| T48 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_restore_replaced_files` |
+| T49 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_remove_new_files` |
+| T50 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_failed_rollback` |
+| T51 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_shared_lock` |
+| T52 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_exclusive_lock` |
+| T53 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_compare` |
+| T54 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_publish` |
+| T55 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_resolution` |
+| T56 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_camera_count` |
+| T57 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_black_replay_image` |
+| T58 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_video_metadata` |
+| T59 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_invalid_joint_names` |
+| T60 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_reordered_joint_names` |
+| T61 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_exported_position_difference` |
+| T62 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_backups_before_replace` |
+| T63 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_remove_own_pending` |
+| T64 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_rollback` |
+| T65 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_policy_camera_count` |
+| T66 | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_reject_changed_recording` |
+| T67 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_inactive_recording` |
+| T68 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_source_action_difference` |
+| T69 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_wrong_step_count` |
+| T70 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_parquet_paths` |
+| T71 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_export_totals` |
+| T72 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_episode_rows` |
+| T73 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_names` |
+| T74 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_types` |
+| T75 | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_video_count` |
+| T76 | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_video_paths` |
+| T77 | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_empty_export_file` |
+| T78 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_failed_pending_removal` |
+| T79 | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_removal` |
+| T80 | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_replay_uses_snapshot` |
+| T81 | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_worker_uses_snapshot` |
+| T82 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_camera_count` |
+| T83 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_missing_top_camera` |
+| T84 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_viewport_count` |
+| T85 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_viewport_camera_order` |
+| T86 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_missing_usd_camera` |
+| T87 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_manifest` |
+| T88 | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_benchmark_steps` |
+
+## Work items
+
+Estimates include added and deleted lines and tests.
+After each merge, check the work item on current main.
+Extend the missing-render and stale-counter cases in 002.14 and 002.16 to cover each new caller.
+
+### 002.1 Record the command interface
+
+Branch `task/002.1-command-interface`. Estimate 230 lines.
+
+Files:
+
+- `tests/test_script_cli.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.1.1 | T1. At each original path, help matches the reference under equivalent paths and environments, including replay's `--write-golden --help`. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_help` |
+| 002.1.2 | T2. The parsed arguments for public and hidden options match R1, including defaults. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_arguments` |
+| 002.1.3 | T3. Exit statuses match R1 for success, argument errors, existing directories and subprocess failures. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_cli.py -k test_status` |
+
+### 002.2 Share output directory validation
+
+Branch `task/002.2-output-directories`. Estimate 165 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `scripts/checks/check_yam_demos.py`
+- `scripts/checks/check_yam_lerobot.py`
+- `scripts/checks/check_yam_mimic.py`
+- `scripts/checks/check_yam_overlays.py`
+- `scripts/checks/check_yam_policy.py`
+- `scripts/checks/check_yam_replay.py`
+- `scripts/checks/check_yam_sysid.py`
+- `scripts/checks/check_yam_teleop.py`
+- `scripts/checks/check_yam_viewports.py`
+- `tests/test_check_output_paths.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.2.1 | T8. Each of the nine checks accepts a new output directory outside the golden directory. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_new_directory` |
+| 002.2.2 | T9. Each of the nine checks rejects an existing output directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_existing_directory` |
+| 002.2.3 | T10. Each of the nine checks rejects an output path inside the golden directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_golden_directory` |
+
+### 002.3 Isolate golden workers
+
+Branch `task/002.3-golden-worker`. Estimate 225 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `scripts/checks/check_yam_demos.py`
+- `scripts/checks/check_yam_mimic.py`
+- `tests/test_golden_worker.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.3.1 | T15. With production code matching R6, golden workers resolve the current support modules and demo inputs. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_current_checks` |
+| 002.3.2 | T16. Golden workers and their children load project production modules only from the pinned archive, even when live modules are available. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_pinned_imports` |
+| 002.3.3 | T33. The `--write-golden` parent process imports no project production modules, including during Mimic startup. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_worker.py -k test_parent_imports` |
+
+### 002.4 Validate golden publication inputs
+
+Branch `task/002.4-publication-inputs`. Estimate 230 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `tests/test_golden_publication.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.4.1 | T17. A production difference before launch prevents worker startup and leaves the golden files unchanged on nonzero exit. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_change_before_launch` |
+| 002.4.2 | T34. Under the R6 test conditions, publication creates missing files and replaces existing files with the worker's outputs, then exits zero. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_publish_missing_and_existing` |
+| 002.4.3 | T40. A production difference when the worker finishes causes a nonzero exit without replacing any golden files. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_change_after_worker` |
+| 002.4.4 | T41. Each invalid destination in R6 causes a nonzero exit without changing any golden file, even when the worker succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_invalid_destinations` |
+| 002.4.5 | T47. If a worker succeeds with an output that violates the R8 array rules, publication fails before the first replacement. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_publication.py -k test_invalid_worker_outputs` |
+
+### 002.5 Verify golden rollback and cleanup
+
+Branch `task/002.5-golden-rollback`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `tests/test_golden_rollback.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.5.1 | T18. With a working file system, a difference at the final R6 comparison restores the previous golden files and causes a nonzero exit. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_change_after_replace` |
+| 002.5.2 | T42. Under the R6 test conditions, a production edit made and undone between replacements leaves all worker outputs published with exit status zero. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_reverted_edit` |
+| 002.5.3 | T48. If a later replacement fails and rollback succeeds, the command restores every original file and exits nonzero. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_restore_replaced_files` |
+| 002.5.4 | T49. Successful rollback removes all newly created golden files after either a failed replacement or a final production difference. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_remove_new_files` |
+| 002.5.5 | T50. A failed rollback causes a nonzero exit, keeps `.pending` with the remaining backups and reports its location. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_failed_rollback` |
+| 002.5.6 | T62. Before the first replacement, `.pending` exists and contains a backup of every existing destination. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_backups_before_replace` |
+| 002.5.7 | T63. After successful publication, failure before replacement or successful rollback, the writer removes its own `.pending` before unlocking if the file system permits removal. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_remove_own_pending` |
+| 002.5.8 | T78. If `.pending` removal fails after the final comparison succeeds, the writer keeps the published outputs, releases the lock and exits nonzero. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_rollback.py -k test_failed_pending_removal` |
+
+### 002.6 Verify golden lock and pending behavior
+
+Branch `task/002.6-golden-locks`. Estimate 235 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `scripts/checks/check_yam_replay.py`
+- `tests/test_golden_lock.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.6.1 | T51. During a normal comparison, another reader can compare saved outputs while a writer must wait. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_shared_lock` |
+| 002.6.2 | T52. From the first production comparison through publication or rollback, competing golden comparisons and writes wait for the writer to release its lock. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_exclusive_lock` |
+| 002.6.3 | T53. With an unfinished update, normal mode exits nonzero before comparison and preserves the golden files and `.pending` contents. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_compare` |
+| 002.6.4 | T54. With an unfinished update, a golden write exits nonzero before worker launch and preserves the golden files and `.pending` contents. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_publish` |
+| 002.6.5 | T64. After a failed rollback, subsequent comparisons and writes fail as specified in T53 and T54 until recovery clears `.pending`. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_rollback` |
+| 002.6.6 | T79. While `.pending` remains after failed removal, comparisons and writes fail as specified in T53 and T54. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_removal` |
+
+### 002.7 Move demo input paths
+
+Branch `task/002.7-demo-inputs`. Estimate 115 lines.
+
+Files:
+
+- `scripts/checks/demo_inputs.py`
+- `scripts/checks/check_yam_demos.py`
+- `scripts/checks/check_yam_mimic.py`
+- `tests/test_demo_inputs.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.7.1 | Both commands resolve the original input directory and files for each demo from one enum. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py` |
+
+### 002.8 Share render observation and verify policy frames
+
+Branch `task/002.8-render-observation`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/frame_observer.py`
+- `scripts/checks/check_yam_policy.py`
+- `scripts/checks/check_yam_lerobot.py`
+- `tests/test_check_render.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.8.1 | A missing policy or replay camera render fails the step. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
+| 002.8.2 | Policy and replay reject stale frame counters outside the policy reset exception. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
+| 002.8.3 | T29. On a terminal or truncated policy step, any positive frame counter passes the counter check, including a reset from 50 to 1. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_positive_reset_counter` |
+| 002.8.4 | T30. On a terminal or truncated policy step, a nonpositive frame counter fails the check. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_nonpositive_reset_counter` |
+| 002.8.5 | T45. On every step, including terminal and truncated steps, the policy check rejects all-black images and images with the wrong R8 shape. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_policy_images` |
+| 002.8.6 | T65. The policy check rejects any camera count other than three. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_policy_camera_count` |
+
+### 002.9 Share replay export validation
+
+Branch `task/002.9-export-validation`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/check_yam_replay_support.py`
+- `scripts/checks/check_yam_lerobot.py`
+- `scripts/checks/check_yam_demos.py`
+- `tests/test_check_replay_export.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.9.1 | T58. Both replay commands reject any mismatch in dimensions, channel count or frame rate in either R8 video metadata record. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_video_metadata` |
+| 002.9.2 | T59. Both replay commands reject missing, duplicate or unknown joint names. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_invalid_joint_names` |
+| 002.9.3 | T60. With `--output-dir`, both replay commands accept correctly reordered position columns with matching names and values. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_reordered_joint_names` |
+| 002.9.4 | T61. Both replay commands exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_exported_position_difference` |
+| 002.9.5 | T70. Both replay commands reject missing or unexpected Parquet files under the R8 data directory. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_parquet_paths` |
+| 002.9.6 | T71. Both replay commands reject incorrect episode or frame totals in the export metadata. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_export_totals` |
+| 002.9.7 | T72. Both replay commands reject any episode table with the wrong row count or incorrect episode or frame indices. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_episode_rows` |
+| 002.9.8 | T73. Both replay commands reject missing or duplicate `action` or `observation.state` columns. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_names` |
+| 002.9.9 | T74. Both replay commands reject an incorrect R8 width or data type in `action` or `observation.state`. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_types` |
+
+### 002.10 Share live replay measurement
+
+Branch `task/002.10-replay-measurement`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/check_yam_replay_support.py`
+- `scripts/checks/check_yam_lerobot.py`
+- `scripts/checks/check_yam_demos.py`
+- `tests/test_check_replay_measurement.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.10.1 | T55. LeRobot and demo replay each request the R8 replay resolution. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_resolution` |
+| 002.10.2 | T56. LeRobot and demo replay each reject any camera count other than three. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_camera_count` |
+| 002.10.3 | T57. Both replay commands reject an all-black observation on any step, even when all three frame counters advance. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_black_replay_image` |
+| 002.10.4 | T67. Both replay commands reject any step outside an active recording. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_inactive_recording` |
+| 002.10.5 | T68. Both replay commands reject any difference between the action sent to a step and its source action. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_source_action_difference` |
+| 002.10.6 | T69. Both replay commands reject missing or extra replay steps. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_wrong_step_count` |
+
+### 002.11 Pass the verified LeRobot recording to the worker
+
+Branch `task/002.11-recording-snapshot`. Estimate 150 lines.
+
+Files:
+
+- `scripts/checks/check_yam_lerobot.py`
+- `scripts/checks/check_common.py`
+- `tests/test_lerobot_recording.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.11.1 | T66. LeRobot rejects a recording that differs from the R8 blob before replay or golden worker launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_reject_changed_recording` |
+| 002.11.2 | T80. If the original recording changes after verification, LeRobot still reads source actions from the verified bytes and replays those bytes. | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_replay_uses_snapshot` |
+| 002.11.3 | T81. If the original recording changes after verification, the LeRobot golden worker receives the verified bytes. | proposed `uv run --locked python -m unittest discover -s tests -p test_lerobot_recording.py -k test_worker_uses_snapshot` |
+
+### 002.12 Verify demo export files
+
+Branch `task/002.12-demo-export-files`. Estimate 145 lines.
+
+Files:
+
+- `scripts/checks/check_yam_demos.py`
+- `tests/test_demo_exports.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.12.1 | T75. Demo export collection rejects any video feature count other than three. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_video_count` |
+| 002.12.2 | T76. Demo export collection rejects missing or unexpected MP4 files for any episode or video feature. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_video_paths` |
+| 002.12.3 | T77. Demo export collection rejects any empty export file, including a file outside the MP4 set. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_exports.py -k test_empty_export_file` |
+
+### 002.13 Share PNG validation
+
+Branch `task/002.13-png-validation`. Estimate 120 lines.
+
+Files:
+
+- `scripts/checks/check_yam_capture_support.py`
+- `scripts/checks/check_yam_overlays.py`
+- `scripts/checks/check_yam_benchmark.py`
+- `tests/test_check_captures.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.13.1 | T43. Each R8 check of a saved capture rejects all-black images, even when pixel comparisons would succeed. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_black_png` |
+| 002.13.2 | T44. Each R8 check of a saved capture rejects the wrong format, color mode or dimensions. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_png` |
+
+### 002.14 Share capture step checks
+
+Branch `task/002.14-capture-step-checks`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/frame_observer.py`
+- `scripts/checks/check_yam_capture_support.py`
+- `scripts/checks/check_yam_overlays.py`
+- `scripts/checks/check_yam_benchmark.py`
+- `tests/test_check_captures.py`
+- `tests/test_check_render.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.14.1 | T32. Benchmark repeat mode exits zero exactly when two runs succeed, regardless of timing differences. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_benchmark_repeat` |
+| 002.14.2 | T37. The instrumented benchmark rejects any decoded PNG pixel difference from the warmup snapshot. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_warmup_png_pixels` |
+| 002.14.3 | T82. The overlay check and the instrumented benchmark reject any camera count other than three. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_camera_count` |
+| 002.14.4 | T83. With three cameras, the overlay check and the instrumented benchmark reject a missing `top_camera`. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_missing_top_camera` |
+| 002.14.5 | T88. The instrumented benchmark requests the R8 warmup and timed step counts and rejects any total other than three environment steps. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_benchmark_steps` |
+| 002.14.6 | A missing step render fails even when a camera counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
+
+### 002.15 Consolidate the overlay main block
+
+Branch `task/002.15-overlay-main`. Estimate 215 lines.
+
+Files:
+
+- `scripts/checks/check_yam_overlays.py`
+- `tests/test_check_captures.py`
+- `tests/test_script_structure.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
+| 002.15.2 | T24. The overlay check requires exact equality with live poses at capture for position in meters, unitless quaternion components and yaw in radians. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
+| 002.15.3 | T35. The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
+| 002.15.4 | T36. The overlay check rejects any decoded PNG pixel difference from the live capture. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
+| 002.15.5 | T87. The overlay check rejects an incorrect manifest entry count, episode index, seed or image path, even when pixels and poses match. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_manifest` |
+| 002.15.6 | One module-level main block controls the overlay command. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_overlay_main` |
+
+### 002.16 Verify ordered viewport renders
+
+Branch `task/002.16-viewport-renders`. Estimate 140 lines.
+
+Files:
+
+- `scripts/checks/check_yam_viewports.py`
+- `tests/test_check_viewports.py`
+- `tests/test_check_render.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.16.1 | T84. The viewport check rejects any viewport count other than three. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_viewport_count` |
+| 002.16.2 | T85. The viewport check rejects a wrong camera path on any step, including swapped wrist cameras with advancing frame counters. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_viewport_camera_order` |
+| 002.16.3 | T86. The viewport check rejects a missing USD camera even when the viewport reports the correct path and its frame counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_missing_usd_camera` |
+| 002.16.4 | T22. All required cameras and viewports render on each step. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
+| 002.16.5 | T28. Reject stale counters for all callers except at the specified policy reset. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
+
+### 002.17 Share replay and generation options
+
+Branch `task/002.17-recording-options`. Estimate 150 lines.
+
+Files:
+
+- `simscale/configs/appearance.py`
+- `scripts/replay_data.py`
+- `scripts/mimic/generate_dataset.py`
+- `tests/test_recording_options.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.17.1 | T19. Both commands use one definition for each option in R7. | proposed `uv run --locked python -m unittest discover -s tests -p test_recording_options.py` |
+
+### 002.18 Verify simulator launch and shutdown
+
+Branch `task/002.18-check-lifecycle`. Estimate 245 lines.
+
+Files:
+
+- `scripts/checks/check_yam_benchmark.py`
+- `scripts/checks/check_yam_demos.py`
+- `scripts/checks/check_yam_lerobot.py`
+- `scripts/checks/check_yam_mimic.py`
+- `scripts/checks/check_yam_overlays.py`
+- `scripts/checks/check_yam_policy.py`
+- `scripts/checks/check_yam_replay.py`
+- `scripts/checks/check_yam_sysid.py`
+- `scripts/checks/check_yam_teleop.py`
+- `scripts/checks/check_yam_viewports.py`
+- `tests/test_check_launch.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.18.1 | T12. Each check command loads modules that require a running simulator only after launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_import_order` |
+| 002.18.2 | T13. On import failure after launch, the app receives a nonzero close status. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_failed_import` |
+| 002.18.3 | T14. On success, the app receives a zero close status. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_successful_close` |
+| 002.18.4 | T25. On check failure after launch, the app receives a nonzero close status. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_launch.py -k test_failed_check` |
+
+### 002.19 Verify array output modes
+
+Branch `task/002.19-check-output-modes`. Estimate 230 lines.
+
+Files:
+
+- `scripts/checks/check_common.py`
+- `tests/test_check_modes.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.19.1 | T21. For each of the nine checks, repeat mode exits nonzero on any R8 array difference between the two runs. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_repeat_difference` |
+| 002.19.2 | T31. In normal mode, each of the nine checks exits nonzero on any R8 array difference from the saved golden files. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_saved_difference` |
+| 002.19.3 | T38. Each of the nine checks exits zero when both repeat runs succeed and their arrays match, even if saved values differ. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_repeat_ignores_goldens` |
+| 002.19.4 | T39. With valid inputs and `--output-dir`, each of the nine checks writes the expected outputs without comparing them with saved values. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_output_ignores_goldens` |
+| 002.19.5 | T46. In each of the four modes, a violation of the R8 array rules causes a nonzero exit without changing any golden file. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_modes.py -k test_invalid_arrays` |
+
+### 002.20 Verify script structure and the full baseline
+
+Branch `task/002.20-script-structure`. Estimate 230 lines.
+
+Files:
+
+- `tests/test_script_structure.py`
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 002.20.1 | T4. The main block count is one per command and zero per support module. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_main_blocks` |
+| 002.20.2 | T5. Importing a support module starts no command. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_support_imports` |
+| 002.20.3 | T6. No check command loads another check command in its process. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_check_imports` |
+| 002.20.4 | T7. Each shared operation in R3 and R4 has one implementation used by all its callers. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_shared_operations` |
+| 002.20.5 | T11. Each import in `scripts/checks/` is at module scope. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_module_scope` |
+| 002.20.6 | T26. Importing `check_common` loads none of `pxr`, `torch` or `simscale`. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_common_imports` |
+| 002.20.7 | T27. No check command injects simulator imports into another module's globals. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_module_globals` |
+| 002.20.8 | T20. All ten baseline checks succeed. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_replay.py,check_yam_lerobot.py,check_yam_demos.py,check_yam_mimic.py,check_yam_sysid.py,check_yam_viewports.py,check_yam_teleop.py,check_yam_policy.py,check_yam_overlays.py,check_yam_benchmark.py` |
+
+## Child tasks
+
+None.
