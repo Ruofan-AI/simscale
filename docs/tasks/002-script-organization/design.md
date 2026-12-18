@@ -22,7 +22,7 @@ Unless marked otherwise, the design and test names below are `proposed`.
   Use radians for arm joints and meters for finger joints.
   Validate dimensions against the joint names and episode lengths at construction.
 - Keep expected outputs as a tuple of basenames.
-  Use the existing mutually exclusive parser flags to select compare, repeat, explicit output, or publication.
+  Use the existing mutually exclusive parser flags to select compare, repeat, `--output-dir`, or publication.
 
 ## Designs compared
 
@@ -54,14 +54,15 @@ If import fails after the module starts the app, close it with the failure statu
 Keep replay's early help behavior.
 Dispatch golden writes before any production import.
 
-For regular output, resolve only the parent of the requested directory before launch.
+For `--output-dir`, resolve only the parent of the requested directory before launch.
 Append the final component without resolving it.
 Reject the golden directory and its descendants.
 Create the new directory before launch.
 Keep the reference's error status for an existing directory.
 In 002.2, test a dangling symbolic link as the final component outside the golden directory.
 Require the reference's nonzero exit status and no launch.
-Check that the link remains unchanged and its target remains absent.
+Check that the link stays unchanged.
+Check that the target stays absent.
 Let each internal worker declare its intermediate outputs.
 Leave final comparisons to the caller.
 
@@ -114,8 +115,8 @@ Save each existing destination into the update's own `.pending` before replacing
 Keep completed replacements in order so rollback can restore or remove them in reverse order.
 If rollback fails, keep the remaining backups.
 If rollback fails, report the path to those backups.
-If the final comparison succeeds but cleanup fails, keep the new golden files.
-In that case, report the cleanup failure.
+If the final comparison succeeds but `.pending` removal fails, keep the new golden files.
+In that case, report the `.pending` removal failure.
 
 ### Replay and capture validation
 
@@ -321,7 +322,7 @@ Files:
 | 002.2.1 | T8. Each of the nine checks accepts a new output directory outside the golden directory. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_new_directory` |
 | 002.2.2 | T9. Each of the nine checks rejects an existing output directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_existing_directory` |
 | 002.2.3 | T10. Each of the nine checks rejects an output path inside the golden directory before launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_golden_directory` |
-| 002.2.4 | Each of the nine checks rejects a dangling final symbolic link outside the golden directory before launch. The link stays unchanged and the target stays absent. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_dangling_link` |
+| 002.2.4 | Each of the nine checks rejects a dangling final symbolic link outside the golden directory before launch. The link stays unchanged. The target stays absent. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_output_paths.py -k test_dangling_link` |
 
 ### 002.3 Isolate golden workers
 
@@ -570,7 +571,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. Test all 50 saves. For each episode in turn, change only the top camera timestamp after its last stabilization step and before save. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
+| 002.15.1 | T23. The overlay check rejects any difference between the top camera render time and simulation time at capture, in seconds. Test all 50 saves. For each episode in turn, change only the top camera render time after its last stabilization step and before save. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_time` |
 | 002.15.2 | T24. The overlay check requires exact equality with live poses at capture for position in meters, unitless quaternion components and yaw in radians. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
 | 002.15.3 | T35. The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
 | 002.15.4 | T36. The overlay check rejects any decoded PNG pixel difference from the live capture. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
