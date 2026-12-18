@@ -4,7 +4,8 @@ Reviewed against: `docs/tasks/002-script-organization/prd.md` 456e166f2e788515c7
 
 ## Answer
 
-Keep independent command entry points and give shared checks one implementation.
+Keep each command's entry point independent.
+Give each shared check one implementation.
 Merge the 20 work items in number order.
 Keep the current paths and output formats throughout.
 Unless marked otherwise, the design and test names below are `proposed`.
@@ -31,7 +32,7 @@ See `scripts/checks/check_yam_demos.py:95–96` and `scripts/checks/check_yam_mi
 
 | Design | Cost |
 | --- | --- |
-| Independent main blocks with shared validation and subprocess helpers | `inferred` from the three dispatch conditions above. Each entry point keeps its worker dispatch and calls the same output directory validator. |
+| Independent main blocks with shared validation and subprocess helpers | `inferred` from the three dispatch conditions above. Each entry point keeps its worker dispatch. The nine checks with `--output-dir` use the same output directory validator. |
 | One driver for the nine checks with array outputs | `inferred` from the same three conditions. The driver needs separate handling for intermediate outputs, parent-only work and app cleanup. Those modes add options to the interface each command uses. |
 
 ## Chosen design and why
@@ -43,23 +44,26 @@ Keep demo selection, Mimic operation selection, and sysid worker selection expli
 
 Each command has one module-level main block.
 Apply the guarded startup and shutdown steps below only to check commands in `scripts/checks/`.
-Preserve the import-time startup of production replay and Mimic commands when checks load them.
+Keep the import-time startup of production replay and Mimic commands when checks load them.
 Put simulator imports at module scope inside the guarded block after launch.
 Pass loaded modules, objects, or functions to support code that needs them.
-Start with a nonzero close status and set zero after validation and cleanup succeed.
-When a production command starts the app during import, retain the module object before execution.
+Start with a nonzero close status.
+After validation and cleanup succeed, set the close status to zero.
+When a production command starts the app during import, keep the module object before execution.
 If import fails after the module starts the app, close it with the failure status.
-Preserve replay's early help behavior and dispatch golden writes before any production import.
+Keep replay's early help behavior.
+Dispatch golden writes before any production import.
 
 For regular output, resolve only the parent of the requested directory before launch.
 Append the final component without resolving it.
 Reject the golden directory and its descendants.
 Create the new directory before launch.
-Retain the reference's error status for an existing directory.
+Keep the reference's error status for an existing directory.
 In 002.2, test a dangling symbolic link as the final component outside the golden directory.
 Require the reference's nonzero exit status and no launch.
 Check that the link remains unchanged and its target remains absent.
-Let each internal worker declare its intermediate outputs and leave final comparisons to its caller.
+Let each internal worker declare its intermediate outputs.
+Leave final comparisons to the caller.
 
 ## Module boundaries
 
@@ -67,10 +71,10 @@ Let each internal worker declare its intermediate outputs and leave final compar
 | --- | --- |
 | `scripts/checks/check_common.py` | Common flags, output paths, array validation, golden locking, archive assembly, publication and rollback. Imports no simulator or project production code. |
 | `scripts/checks/demo_inputs.py` | Demo selection and paths to current input data. |
-| `scripts/checks/frame_observer.py` | Subscribes to render events and clears observations at step boundaries. Takes the active simulator event interface from the caller. |
-| `scripts/checks/check_yam_capture_support.py` | Checks PNGs, records live scene values and verifies camera captures and step counts. |
-| `scripts/checks/check_yam_replay_support.py` | Measures replay actions and live joints. Validates export metadata and tables. Preserves exported column order when writing comparison arrays. |
-| `simscale/configs/appearance.py` | Defines shared replay and Mimic generation options. Reuses the existing material switches and takes the command's existing help text where it differs. |
+| `scripts/checks/frame_observer.py` | Subscribes to render events. Clears observations at step boundaries. Takes the active simulator event interface from the caller. |
+| `scripts/checks/check_yam_capture_support.py` | Checks PNGs. Records live scene values. Verifies camera captures and step counts. |
+| `scripts/checks/check_yam_replay_support.py` | Measures replay actions and live joints. Validates export metadata and tables. Keeps exported column order when writing comparison arrays. |
+| `simscale/configs/appearance.py` | Defines shared replay and Mimic generation options. Reuses the existing material switches. Keeps each command's help text where it differs. |
 
 Treat all support modules as import-only.
 Keep helpers with fixed YAM names or positions in direct `check_yam_*_support.py` files.
@@ -80,10 +84,12 @@ The runner launches commands as subprocesses.
 
 Use one observer implementation for policy, replay, and captures.
 Track each required render product during each step.
-For terminal and truncated policy steps, keep evidence of a new render across reset and require a positive counter afterward.
+For terminal and truncated policy steps, keep evidence of a new render across reset.
+For those steps, require a positive counter after reset.
 On other steps, require each reference frame counter to increase.
 Test new render evidence and counter progression independently.
-Viewports keep their own frame counter and check the ordered camera paths and USD camera prims each step.
+Viewports keep their own frame counter.
+At each step, they check the ordered camera paths and USD camera prims.
 
 ### Golden publication
 
@@ -96,7 +102,8 @@ Check import origins with a live checkout and editable install available.
 Use a worker bootstrap that removes live project paths and editable project finders before loading a check.
 Apply the same bootstrap to child interpreters.
 A missing module in the archive must fail without loading the live copy.
-For LeRobot, copy the input to a private file and verify the copy before launch.
+For LeRobot, copy the input to a private file.
+Before launch, verify the copy.
 Use that file for source actions, replay, and the golden worker.
 
 Hold an exclusive directory lock across the production comparisons, worker run, output validation, publication, and any rollback.
@@ -105,12 +112,15 @@ Check for an existing `.pending` after taking either lock.
 Validate every expected output and destination before replacement.
 Save each existing destination into the update's own `.pending` before replacing any file.
 Keep completed replacements in order so rollback can restore or remove them in reverse order.
-If rollback fails, preserve the remaining backups and report their path.
-If final comparison succeeds and cleanup fails, retain the new goldens and report failure.
+If rollback fails, keep the remaining backups.
+If rollback fails, report the path to those backups.
+If the final comparison succeeds but cleanup fails, keep the new golden files.
+In that case, report the cleanup failure.
 
 ### Replay and capture validation
 
-Measure replay positions immediately before the step and copy them while measuring.
+Measure replay positions immediately before the step.
+Copy each position at the time of measurement.
 Read the expected actions from source episodes 0, 1 and 2 in that order.
 Build this sequence independently of the replay loop.
 Require one step per action in that sequence, with recording active at each step.
@@ -121,12 +131,13 @@ Validate the episode tables.
 Validate both video metadata records.
 Require exactly one `action` column and one `observation.state` column.
 Require 14 `float32` values per row in each column.
-Match the 14 exported positions to live positions by name and preserve file order in the saved arrays.
+Match the 14 exported positions to live positions by name.
+Keep the file order in the saved arrays.
 
 Require each saved capture to be a nonblack RGB PNG 64 pixels wide and 64 pixels high.
 Require each policy camera observation to be nonblack RGB of shape `(1, 64, 64, 3)` on every step.
 In each of the 50 overlay episodes, keep the observer subscribed through the last stabilization step.
-Maintain that subscription through all subsequent renders and the image save for that episode.
+Keep the observer subscribed through all later renders and the image save for that episode.
 At each of the 50 saves, compare the latest top camera render time to simulation time exactly.
 Copy live RGB pixels and poses at save.
 Compare both the supplied image and the decoded PNG to the copied pixels.
@@ -134,7 +145,8 @@ For the instrumented benchmark, copy the top camera pixels at the end of warmup.
 Compare them to the decoded PNG.
 Request one warmup step followed by two timed steps.
 Require exactly three completed environment steps.
-Keep the separate standalone capture and require two successful invocations in benchmark repeat mode.
+Keep the separate standalone capture.
+In benchmark repeat mode, require two successful invocations.
 
 ## Checks
 
@@ -152,7 +164,8 @@ For golden tests, use a temporary checkout with matching production from the pin
 Use a child process that writes known outputs and reports its imports.
 Use real directory locks and process signals to coordinate competing attempts.
 Observe the lock state while paused at comparison, replacement and rollback.
-Inject filesystem errors at the named operation and compare the bytes and file sets before and after.
+Inject filesystem errors at the named operation.
+Compare the bytes and file sets before and after the operation.
 After cleanup or rollback failure, run new read and write attempts against the same directory.
 Never use the repository's saved files as test destinations.
 
@@ -380,7 +393,7 @@ Files:
 | 002.6.2 | T52. From the first production comparison through publication or rollback, competing golden comparisons and writes wait for the writer to release its lock. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_exclusive_lock` |
 | 002.6.3 | T53. With an unfinished update, normal mode exits nonzero before comparison and preserves the golden files and `.pending` contents. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_compare` |
 | 002.6.4 | T54. With an unfinished update, a golden write exits nonzero before worker launch and preserves the golden files and `.pending` contents. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_blocks_publish` |
-| 002.6.5 | T64. After a failed rollback, subsequent comparisons and writes fail as specified in T53 and T54 until recovery clears `.pending`. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_rollback` |
+| 002.6.5 | T64. After a failed rollback, later comparisons and writes fail as specified in T53 and T54 until recovery clears `.pending`. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_rollback` |
 | 002.6.6 | T79. While `.pending` remains after failed removal, comparisons and writes fail as specified in T53 and T54. | proposed `uv run --locked python -m unittest discover -s tests -p test_golden_lock.py -k test_pending_after_failed_removal` |
 
 ### 002.7 Move demo input paths
