@@ -33,9 +33,9 @@ def _mapping(field: str, value: dict) -> dict:
     return value
 
 
-def _sequence(field: str, value: list) -> tuple:
-    if not isinstance(value, list):
-        raise ValueError(f"Expected a list for {field}, got {value!r}")
+def _sequence(field: str, value: list | tuple) -> tuple:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"Expected a list or tuple for {field}, got {value!r}")
     return tuple(value)
 
 
@@ -119,7 +119,7 @@ class RobotSpec:
             raise ValueError(f"Invalid side: {row.get('side')!r}")
         _lookup("articulation", self.articulations, row.get("articulation"))
         attachment = row.get("attach_body")
-        attach_body = self.attach_link.split("/")[-1] if attachment == "gripper.attach_link" else attachment
+        attach_body = self.attach_link_name if attachment == "gripper.attach_link" else attachment
         return Manipulator(
             name, Side(row["side"]), row["articulation"], _sequence("arm_joints", row.get("arm_joints")),
             _lookup("gripper", grippers, row.get("gripper")), row.get("eef_body"), attach_body,
@@ -129,6 +129,9 @@ class RobotSpec:
 
     def manipulator_for(self, side: Side) -> Manipulator:
         return self._by_side[side]
+
+    def manipulator_named(self, name: str) -> Manipulator:
+        return self._by_name[name]
 
     def gripper_for(self, side: Side) -> GripperSpec:
         return self.manipulator_for(side).gripper
@@ -396,7 +399,7 @@ class RobotSpec:
         if len({frozenset(m.fingers) for m in self.manipulators}) != 1:
             raise ValueError(f"Expected shared fingers, got {[m.fingers for m in self.manipulators]!r}")
         return {
-            f.key: {"path": f.path, "link": f.path.split("/")[-1], "sensor_path": f.path,
+            f.key: {"path": f.path, "link": f.link, "sensor_path": f.path,
                     "keypoints": [list(point) for point in f.keypoints_m]}
             for f in self.manipulators[0].fingers
         }
@@ -412,10 +415,8 @@ class RobotSpec:
 
     @property
     def attach_link_name(self) -> str:
-        values = {m.attach_body for m in self.manipulators}
-        if len(values) != 1:
-            raise ValueError(f"Expected shared attach_body, got {values!r}")
-        return values.pop()
+        """Last path segment of :attr:`attach_link` (the link name, e.g. ``"link_6"``)."""
+        return self.attach_link.split("/")[-1]
 
     def contact_sensor_name(self, arm_name: str, finger_key: str) -> str:
         """Scene attribute name for one finger's contact sensor.

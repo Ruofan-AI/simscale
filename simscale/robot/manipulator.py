@@ -35,9 +35,11 @@ class GripperSpec:
                 raise ValueError(f"Invalid gripper joint name {joint!r}")
         if len(set(joints)) != len(joints):
             raise ValueError(f"Repeated gripper joint in {joints!r}")
-        for position in (self.open_m, self.closed_m):
+        for field in ("open_m", "closed_m"):
+            position = getattr(self, field)
             if type(position) not in (int, float) or not -float_info.max <= position <= float_info.max:
                 raise ValueError(f"Invalid gripper position {position!r} m")
+            object.__setattr__(self, field, float(position))
         with np.errstate(over="ignore", invalid="ignore"):
             travel_m = np.float32(self.closed_m) - np.float32(self.open_m)
         if not np.isfinite(travel_m) or travel_m == 0:
@@ -50,6 +52,12 @@ class GripperSpec:
     def closure(self, position_m: float | Tensor) -> float | Tensor:
         closed_m: float | Tensor = self.closed_m
         if not isinstance(position_m, (float, int)) and position_m.is_floating_point():
+            if position_m.element_size() < 4:
+                start_m, end_m = position_m.new_tensor([self.open_m, self.closed_m], device="cpu")
+                travel_m = (end_m - start_m).item()
+                if not np.isfinite(travel_m) or travel_m == 0:
+                    raise ValueError(f"Invalid {position_m.dtype} travel from {self.open_m} to {self.closed_m} m")
+                return (position_m - start_m.item()) / travel_m
             closed_m = position_m.new_tensor(closed_m)
         return (position_m - self.open_m) / (closed_m - self.open_m)
 
@@ -111,6 +119,10 @@ class FingerSpec:
         if not 0 < length_m < math.inf or tip == tuple(x / 2 + y / 2 for x, y in zip(a, b)):
             raise ValueError(f"Invalid axis in keypoints_m: {self.keypoints_m!r}")
 
+    @property
+    def link(self) -> str:
+        return self.path.rsplit("/", 1)[-1]
+
 
 @dataclass(frozen=True)
 class Manipulator:
@@ -158,5 +170,5 @@ class ArticulationSpec:
             validated_name(field, getattr(self, field))
         _vector("position_m", self.position_m, 3)
         _vector("quaternion_wxyz", self.quaternion_wxyz, 4)
-        if not math.isclose(math.hypot(*self.quaternion_wxyz), 1.0):
+        if abs(math.hypot(*self.quaternion_wxyz) - 1.0) > float(np.finfo(np.float32).eps):
             raise ValueError(f"Expected a unit quaternion_wxyz, got {self.quaternion_wxyz!r}")

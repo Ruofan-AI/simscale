@@ -51,10 +51,22 @@ class GripperTest(unittest.TestCase):
             with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "travel"):
                 GripperSpec("finger", (), start, end)
 
+    def test_travel_must_fit_tensor_precision(self):
+        for dtype in (torch.float16, torch.bfloat16):
+            for end in (0.040001, 3.4e38):
+                gripper = GripperSpec("finger", (), 0.04, end)
+                with self.subTest(dtype=dtype, end=end), self.assertRaisesRegex(ValueError, "travel"):
+                    gripper.closure(torch.tensor([0.04, end], dtype=dtype))
+
+    def test_integer_bounds_outside_int64(self):
+        for sign in (1, -1):
+            gripper = GripperSpec("finger", (), 0, sign * 10**20)
+            self.assertEqual(gripper.grasp_limit_m(torch.tensor(0.0), 0.001), torch.tensor(sign * 0.001))
+
     def test_tensor_closure_at_nonzero_endpoints(self):
         for sign in (1, -1):
             gripper = GripperSpec("finger", (), sign * 0.0475, sign * 0.04)
-            for dtype in (torch.float32, torch.float64):
+            for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
                 with self.subTest(sign=sign, dtype=dtype):
                     endpoints = torch.tensor([gripper.open_m, gripper.closed_m], dtype=dtype)
                     self.assertEqual(gripper.closure(endpoints).tolist(), [0.0, 1.0])

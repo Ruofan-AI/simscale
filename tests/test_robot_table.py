@@ -1,6 +1,7 @@
 import unittest
 
 from simscale.robot.manipulator import GripperSpec, Side
+from simscale.robot.robot import Finger, Gripper
 from simscale.robot.spec import get_robot
 
 
@@ -33,11 +34,32 @@ class RobotTableTest(unittest.TestCase):
         self.assertEqual(spec.arm_quaternion("left"), (1, 0, 0, 0))
         self.assertEqual(spec.controller_gains("left")["joint1"]["damping"], 7)
 
+    def test_tuple_pose_override(self):
+        pose = {"position": (1, 2, 3), "quaternion": (0, 0, 1, 0)}
+        spec = get_robot(overrides={"arms": {"left": pose}})
+        self.assertEqual(spec.arm_position("left"), pose["position"])
+        self.assertEqual(spec.arm_quaternion("left"), (0, 1, 0, 0))
+
+    def test_float32_rotation(self):
+        half_sqrt_two = 0.7071067690849304
+        for w, z in ((half_sqrt_two, half_sqrt_two), (1 + 2**-23, 0)):
+            spec = get_robot(overrides={"arms": {"left": {"quaternion": [w, 0, 0, z]}}})
+            self.assertEqual(spec.arm_quaternion("left"), (0, 0, z, w))
+        with self.assertRaisesRegex(ValueError, "quaternion"):
+            get_robot(overrides={"arms": {"left": {"quaternion": [1 + 2**-23 + 2**-48, 0, 0, 0]}}})
+
     def test_arm_overrides(self):
         right = {"fingers": ["rf", "lf"], "attach_body": "wrist"}
         spec = get_robot(overrides={"gripper": {"attach_link": "arm/tool"}, "manipulators": {"right_arm": right}})
         self.assertEqual([m.attach_body for m in spec.manipulators], ["tool", "wrist"])
+        self.assertEqual(spec.attach_link_name, "tool")
         self.assertEqual(spec.contact_sensor_topology()["right_arm"][0][1], "RightArm/arm/right_finger")
         self.assertEqual(set(spec.fingers), {"lf", "rf"})
+        finger = Finger({}, spec, "right_arm", finger_key="rf")
+        self.assertEqual((finger.link, finger.sensor_name), ("right_finger", "right_arm_rf_contact"))
+        for arm, body, keys in (("left_arm", "tool", ["lf", "rf"]), ("right_arm", "wrist", ["rf", "lf"])):
+            gripper = Gripper({}, spec, arm, spec.grasp_detection, "target")
+            self.assertEqual(gripper.attach_link_name, body)
+            self.assertEqual([f.finger_key for f in gripper.fingers], keys)
         with self.assertRaisesRegex(KeyError, "unknown"):
             spec.arm_prim_root("unknown")
