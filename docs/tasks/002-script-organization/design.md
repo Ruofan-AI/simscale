@@ -248,7 +248,8 @@ When task 001's T11 test is present, run it separately for each change to shared
 Estimates include added and deleted lines and tests.
 After each merge, check the work item on current main.
 Extend the missing-render and stale-counter cases in 002.14 and 002.16 to cover each new caller.
-Write the import or render tests before each code move.
+In 002.7, 002.10, and 002.14, write the import tests before breaking the check command dependencies.
+Write new or changed render tests before moving or changing the render checks they cover.
 Verify each test fails on the behavior it must reject.
 
 ### 002.1 Record the command interface
@@ -376,7 +377,10 @@ Files:
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 002.7.1 | Both commands resolve the original input directory and files for each demo from one enum. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_demo_paths` |
-| 002.7.2 | Mimic resolves demo inputs without importing the demo check. Importing the input module starts no command. The worker loads simulator modules after launch without injecting them into another module's globals. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_demo_imports` |
+| 002.7.2 | Mimic resolves demo inputs without importing the demo check. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_mimic_demo_dependency` |
+| 002.7.3 | Importing the demo input module starts no command. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_demo_import_without_startup` |
+| 002.7.4 | The Mimic worker loads simulator-dependent modules after launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_mimic_import_order` |
+| 002.7.5 | The Mimic worker injects no simulator imports into another module's globals. | proposed `uv run --locked python -m unittest discover -s tests -p test_demo_inputs.py -k test_mimic_module_globals` |
 
 ### 002.8 Share render observation and verify policy frames
 
@@ -392,7 +396,7 @@ Files:
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 002.8.1 | A missing policy or replay camera render fails the step. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
-| 002.8.2 | Policy and replay reject stale frame counters outside the policy reset exception. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
+| 002.8.2 | Policy and LeRobot replay require each camera frame counter to increase except on terminal or truncated policy steps. On those steps, require a positive counter after reset. Verify counter behavior with a fresh render. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
 | 002.8.3 | T29. On a terminal or truncated policy step, any positive frame counter passes the counter check, including a reset from 50 to 1. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_positive_reset_counter` |
 | 002.8.4 | T30. On a terminal or truncated policy step, a nonpositive frame counter fails the check. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_nonpositive_reset_counter` |
 | 002.8.5 | T45. The policy check requires nonblack RGB of shape `(1, 64, 64, 3)` from every camera, including on terminal and truncated steps. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_policy_images` |
@@ -416,8 +420,8 @@ Files:
 | 002.9.3 | T60. With `--output-dir`, both replay commands accept correctly reordered position columns with matching names and values. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_reordered_joint_names` |
 | 002.9.4 | T61. Both replay commands exit nonzero for any exported position that differs from its live R8 value, including with `--output-dir`. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_exported_position_difference` |
 | 002.9.5 | T70. Both replay commands reject missing or unexpected Parquet files under the R8 data directory. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_parquet_paths` |
-| 002.9.6 | T71. Both replay commands reject incorrect episode or frame totals in the export metadata. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_export_totals` |
-| 002.9.7 | T72. Both replay commands reject any episode table with the wrong row count or incorrect episode or frame indices. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_episode_rows` |
+| 002.9.6 | T71. Both replay commands reject metadata with an incorrect episode or frame count. The episode count must equal the source episode count. The total frame count must equal the sum of the source action counts. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_export_totals` |
+| 002.9.7 | T72. Both replay commands reject an episode table unless it has one row per source action. Each `episode_index` must equal the zero-based episode number. Each `frame_index` must start at zero for that episode and increase by one per row. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_episode_rows` |
 | 002.9.8 | T73. Both replay commands reject missing or duplicate `action` or `observation.state` columns. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_names` |
 | 002.9.9 | T74. Both replay commands require 14 `float32` values per row in each `action` and `observation.state` column. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_export.py -k test_column_types` |
 
@@ -440,7 +444,9 @@ Files:
 | 002.10.4 | T67. Both replay commands reject any step outside an active recording. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_inactive_recording` |
 | 002.10.5 | T68. Both replay commands require exact action equality in source episode order 0, 1, and 2. The test swaps episodes with distinct fixture actions and requires failure. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_source_action_difference` |
 | 002.10.6 | T69. Both replay commands reject missing or extra replay steps. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_wrong_step_count` |
-| 002.10.7 | Neither replay check imports the other or injects simulator imports into the support module's globals. Simulator-dependent imports follow launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_imports` |
+| 002.10.7 | Neither replay check imports the other. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_command_dependency` |
+| 002.10.8 | Neither replay check injects simulator imports into the replay support module's globals. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_module_globals` |
+| 002.10.9 | Both replay checks load simulator-dependent modules after launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_replay_measurement.py -k test_replay_import_order` |
 
 ### 002.11 Pass the verified LeRobot recording to the worker
 
@@ -511,7 +517,9 @@ Files:
 | 002.14.5 | T88. The instrumented benchmark requests one warmup step and two timed steps. It rejects any total other than three environment steps. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_benchmark_steps` |
 | 002.14.6 | T22. Overlay and instrumented benchmark reject a missing render for any required camera on any step, even if its counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
 | 002.14.7 | T28. Overlay and instrumented benchmark reject a counter that stays constant or decreases, even when the camera renders a new frame. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
-| 002.14.8 | Neither capture check imports the other or injects simulator imports into a support module's globals. Simulator-dependent imports follow launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_imports` |
+| 002.14.8 | The overlay and instrumented benchmark checks run without importing each other. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_command_dependency` |
+| 002.14.9 | The overlay and instrumented benchmark checks inject no simulator imports into a support module's globals. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_module_globals` |
+| 002.14.10 | The overlay and instrumented benchmark checks load simulator-dependent modules after launch. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_import_order` |
 
 ### 002.15 Consolidate the overlay main block
 
@@ -529,7 +537,7 @@ Files:
 | 002.15.2 | T24. The overlay check requires exact equality with live poses at capture for position in meters, unitless quaternion components and yaw in radians. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_capture_pose` |
 | 002.15.3 | T35. The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_image_at_save` |
 | 002.15.4 | T36. The overlay check rejects any decoded PNG pixel difference from the live capture. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_overlay_png_pixels` |
-| 002.15.5 | T87. Require 50 manifest entries. Each episode index and seed must equal its zero-based position. Each image path must match `top_camera/episode_000.png` through `top_camera/episode_049.png` in order. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_manifest` |
+| 002.15.5 | T87. The overlay check rejects any manifest violation even when saved pixels and poses match. The `episodes` list in `manifest.json` must have exactly 50 entries. Each `episode_index` and `seed` must equal the entry's zero-based position. Each `image` must match its ordered path from `top_camera/episode_000.png` through `top_camera/episode_049.png`. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_captures.py -k test_invalid_manifest` |
 | 002.15.6 | One module-level main block controls the overlay command. | proposed `uv run --locked python -m unittest discover -s tests -p test_script_structure.py -k test_overlay_main` |
 
 ### 002.16 Verify ordered viewport renders
@@ -548,7 +556,7 @@ Files:
 | 002.16.2 | T85. Each step requires the reference camera paths in top, left wrist and right wrist order, even when every counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_viewport_camera_order` |
 | 002.16.3 | T86. The viewport check rejects a missing USD camera even when the viewport reports the correct path and its frame counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_viewports.py -k test_missing_usd_camera` |
 | 002.16.4 | T22. A missing new render for any required camera or viewport fails the step, even when its counter advances. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_missing_render` |
-| 002.16.5 | T28. Reject a constant or decreasing reference counter outside the policy reset exception, even when the render test succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
+| 002.16.5 | T28. The policy, LeRobot and demo replay, overlay, instrumented benchmark, and viewport checks require each reference frame counter to increase. The sole exception applies on terminal or truncated policy steps. On those steps, require a positive counter after reset. Verify counter behavior with a fresh render. | proposed `uv run --locked python -m unittest discover -s tests -p test_check_render.py -k test_stale_counter` |
 
 ### 002.17 Share replay and generation options
 
