@@ -50,14 +50,26 @@ Keep the production revision pinned to `2daf695eba9ef1acfecf78ce163b55fe9bef2729
 For the production comparison, check `simscale/` and `scripts/` except `scripts/checks/`.
 Use the same comparison as the reference (`scripts/checks/check_common.py:232–242`).
 Apply R1 under the same production code conditions.
+The publication rules apply to write requests after argument parsing. A help request never starts publication.
 
 - In the parent process that handles `--write-golden`, import no project production modules.
 - In the worker and its children, load project production modules only from the pinned archive.
 - Use the current check commands, support modules and demo inputs.
 - If production code differs before launch, preserve the previous files and exit nonzero without starting the worker.
 - If production code differs when the worker finishes, refuse publication and exit nonzero.
-- If production code changes during publication, restore the previous files and exit nonzero.
-- If production code still matches and the check succeeds, publish all expected golden files and exit zero.
+- After the worker succeeds, validate every expected output before replacing the golden files.
+- Before replacement, check every destination. Allow missing files and writable regular files only.
+- Reject symbolic links, other file types, files without write bits and files that deny write access.
+- If any destination fails validation, leave all golden files unchanged and exit nonzero.
+- If a replacement fails, roll back any completed replacements.
+- After all replacements, compare production code again. If it differs, roll back the replacements.
+- If publication fails, exit nonzero. On rollback, restore previous files and remove newly created files.
+- If rollback fails, retain the recovery files and report their location.
+- Exit zero only after publishing every expected output and passing the final comparison.
+
+For T34 and T42, use a temporary checkout with no pending update and no file system errors.
+Use valid destinations and a successful worker with valid outputs.
+Require matching production code at each R6 comparison.
 
 ### Shared options for R7
 
@@ -83,6 +95,10 @@ For each frame counter in the reference, require an increase over the previous v
 One exception applies when the policy episode terminates or truncates.
 On that step, require a positive camera counter after reset, even if the previous value was higher.
 
+For each policy camera, require a nonblack RGB observation with shape `(1, 64, 64, 3)` on every step.
+Check saved captures for overlays, the standalone benchmark command and the instrumented benchmark.
+Require a PNG in RGB mode with a width and height of 64 pixels each.
+Reject an all-black capture even when its pixels match the live image.
 For overlays, compare the image at save and the decoded PNG with the live top camera pixels at capture.
 For the instrumented benchmark, compare the decoded PNG with the top camera pixels at the end of warmup.
 Require exact RGB equality in each comparison.
@@ -114,7 +130,7 @@ Require exact RGB equality in each comparison.
 | T15 | With production code matching R6, golden workers resolve the current support modules and demo inputs. | command |
 | T16 | Golden workers and their children load project production modules only from the pinned archive, even when live modules are available. | command |
 | T17 | A production difference before launch prevents worker startup and leaves the golden files unchanged on nonzero exit. | command |
-| T18 | A production change during publication causes a nonzero exit with the previous golden files intact. | command |
+| T18 | With a working file system, a difference at the final R6 comparison restores the previous golden files and causes a nonzero exit. | command |
 | T19 | Both commands use one definition for each option in R7. | command |
 | T20 | All ten baseline checks succeed. | command |
 | T21 | For each of the nine checks, repeat mode exits nonzero on any R8 array difference between the two runs. | command |
@@ -130,10 +146,15 @@ Require exact RGB equality in each comparison.
 | T31 | In normal mode, each of the nine checks exits nonzero on any R8 array difference from the saved golden files. | command |
 | T32 | Benchmark repeat mode exits zero exactly when two runs succeed, regardless of timing differences. | command |
 | T33 | The `--write-golden` parent process imports no project production modules, including during Mimic startup. | command |
-| T34 | In a temporary checkout matching R6, a successful golden run writes every expected file with the worker's output and exits zero. | command |
+| T34 | Under the R6 test conditions, publication creates missing files and replaces existing files with the worker's outputs, then exits zero. | command |
 | T35 | The overlay check rejects any pixel difference at save even when the render time and frame counter are correct. | command |
 | T36 | The overlay check rejects any decoded PNG pixel difference from the live capture. | command |
 | T37 | The instrumented benchmark rejects any decoded PNG pixel difference from the warmup snapshot. | command |
 | T38 | Each of the nine checks exits zero when both repeat runs succeed and their arrays match, even if saved values differ. | command |
 | T39 | With valid inputs and `--output-dir`, each of the nine checks writes the expected outputs without comparing them with saved values. | command |
 | T40 | A production difference when the worker finishes causes a nonzero exit without replacing any golden files. | command |
+| T41 | Each invalid destination in R6 causes a nonzero exit without changing any golden file, even when the worker succeeds. | command |
+| T42 | Under the R6 test conditions, a production edit made and undone between replacements leaves all worker outputs published with exit status zero. | command |
+| T43 | Each R8 check of a saved capture rejects all-black images, even when pixel comparisons would succeed. | command |
+| T44 | Each R8 check of a saved capture rejects the wrong format, color mode or dimensions. | command |
+| T45 | On every step, including terminal and truncated steps, the policy check rejects all-black images and images with the wrong R8 shape. | command |
