@@ -18,13 +18,31 @@ from pathlib import Path
 import yaml
 
 from simscale.configs.loader import deep_merge
-from simscale.robot.manipulator import GripperSpec, Side
+from simscale.robot.manipulator import ArticulationSpec, FingerSpec, GripperSpec, Manipulator, Side, validated_name
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
 # A finger contact sensor's scene attribute is "<arm_name>_<finger_key>" + this suffix
 # (e.g. "left_arm_lf_contact"). The grasp detector keys off the same convention.
 _CONTACT_SENSOR_SUFFIX = "_contact"
+
+
+def _mapping(field: str, value: dict) -> dict:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"Expected a nonempty {field} mapping, got {value!r}")
+    return value
+
+
+def _sequence(field: str, value: list) -> tuple:
+    if not isinstance(value, list):
+        raise ValueError(f"Expected a list for {field}, got {value!r}")
+    return tuple(value)
+
+
+def _lookup(field: str, table: dict, key: str):
+    if not isinstance(key, str) or key not in table:
+        raise ValueError(f"Unknown {field}: {key!r}")
+    return table[key]
 
 
 class RobotSpec:
@@ -45,24 +63,75 @@ class RobotSpec:
         """
         self.name = name
         self.raw = data
+        _mapping("robot", data)
         gripper = data.get("gripper")
         if not isinstance(gripper, dict):
             raise ValueError(f"Expected a gripper mapping, got {gripper!r}")
         mirrors = gripper.get("mirror_joints")
         if not isinstance(mirrors, list):
             raise ValueError(f"Expected a list of mirror_joints, got {mirrors!r}")
-        self._grippers = {
-            side: GripperSpec(
-                command_joint=gripper.get("command_joint"),
+        grippers = {
+            side.value: GripperSpec(
+                command_joint=_lookup("gripper field", gripper, "command_joint"),
                 mirror_joints=tuple(mirrors),
                 open_m=gripper.get(f"{side.value}_finger_open_pos"),
                 closed_m=gripper.get(f"{side.value}_finger_closed_pos"),
             )
             for side in Side
         }
+        usd_dir = validated_name("usd_dir", data.get("usd_dir"))
+        validated_name("attach_link", gripper.get("attach_link"))
+        _mapping("gripper model", _mapping("models", gripper.get("models"))[self.gripper_model])
+        self.articulations = {}
+        for arm in _mapping("arms", data.get("arms")).values():
+            if unknown := _mapping("arm", arm).keys() - {"name", "prim_root", "position", "quaternion", "controller"}:
+                raise ValueError(f"Unknown arm fields: {unknown!r}")
+            articulation = ArticulationSpec(
+                arm.get("name"), arm.get("prim_root"), f"{usd_dir}/{self.gripper_usd_file}",
+                _sequence("position", arm.get("position")), _sequence("quaternion", arm.get("quaternion")),
+            )
+            if articulation.name in self.articulations:
+                raise ValueError(f"Repeated articulation: {articulation.name!r}")
+            self.articulations[articulation.name] = articulation
+
+        fingers = _mapping("fingers", data.get("fingers"))
+        overrides = self.gripper_model_config.get("finger_keypoints", {})
+        if not isinstance(overrides, dict) or overrides.keys() - fingers.keys():
+            raise ValueError(f"Invalid finger_keypoints: {overrides!r}")
+        pads = {}
+        for key, finger in fingers.items():
+            points = overrides.get(key, _mapping("finger", finger).get("keypoints"))
+            pads[key] = FingerSpec(key, finger.get("path"), tuple(
+                _sequence("keypoints", p) for p in _sequence("keypoints", points)
+            ))
+
+        rows = _mapping("manipulators", data.get("manipulators"))
+        self.manipulators = tuple(self._parse_arm(key, _mapping(key, row), pads, grippers) for key, row in rows.items())
+        self._by_side = {m.side: m for m in self.manipulators}
+        self._by_name = {m.name: m for m in self.manipulators}
+        if len(self._by_side) != len(rows):
+            raise ValueError(f"Repeated manipulator side: {[m.side for m in self.manipulators]}")
+
+    def _parse_arm(self, name: str, row: dict, pads: dict, grippers: dict) -> Manipulator:
+        if unknown := row.keys() - (Manipulator.__dataclass_fields__.keys() - {"name"}):
+            raise ValueError(f"Unknown manipulator fields: {unknown!r}")
+        if row.get("side") not in Side:
+            raise ValueError(f"Invalid side: {row.get('side')!r}")
+        _lookup("articulation", self.articulations, row.get("articulation"))
+        attachment = row.get("attach_body")
+        attach_body = self.attach_link.split("/")[-1] if attachment == "gripper.attach_link" else attachment
+        return Manipulator(
+            name, Side(row["side"]), row["articulation"], _sequence("arm_joints", row.get("arm_joints")),
+            _lookup("gripper", grippers, row.get("gripper")), row.get("eef_body"), attach_body,
+            tuple(_lookup("fingers", pads, key) for key in _sequence("fingers", row.get("fingers"))),
+            _sequence("home_rad", row.get("home_rad")),
+        )
+
+    def manipulator_for(self, side: Side) -> Manipulator:
+        return self._by_side[side]
 
     def gripper_for(self, side: Side) -> GripperSpec:
-        return self._grippers[side]
+        return self.manipulator_for(side).gripper
 
     # ---- gripper -------------------------------------------------------
     @property
@@ -121,7 +190,7 @@ class RobotSpec:
         usd_file = self.gripper_model_config.get("usd_file")
         if not isinstance(usd_file, str) or not usd_file:
             raise ValueError(
-                f"Gripper model {self.gripper_model!r} has no non-empty usd_file"
+                f"Gripper model {self.gripper_model!r} has invalid usd_file: {usd_file!r}"
             )
         return usd_file
 
@@ -170,12 +239,12 @@ class RobotSpec:
 
     @property
     def arm_names(self) -> list:
-        """Runtime arm names, in left-then-right order.
+        """Runtime arm names in manipulator table order.
 
         Returns:
-            list[str]: e.g. ``["left_arm", "right_arm"]`` — one per side in ``arms``.
+            list[str]: One name per manipulator.
         """
-        return [f"{side}_arm" for side in self.raw["arms"]]
+        return list(self._by_name)
 
     def arm_position(self, side: str) -> tuple:
         """World base position of one arm.
@@ -186,7 +255,7 @@ class RobotSpec:
         Returns:
             tuple[float, float, float]: ``(x, y, z)`` in meters, world frame.
         """
-        return tuple(self.raw["arms"][side]["position"])
+        return self.articulations[self.manipulator_for(Side(side)).articulation].position_m
 
     def arm_quaternion(self, side: str) -> tuple:
         """World base orientation of one arm.
@@ -197,7 +266,7 @@ class RobotSpec:
         Returns:
             tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
         """
-        w, x, y, z = self.raw["arms"][side]["quaternion"]
+        w, x, y, z = self.articulations[self.manipulator_for(Side(side)).articulation].quaternion_wxyz
         return x, y, z, w
 
     def arm_prim_root(self, arm_name: str) -> str:
@@ -210,7 +279,7 @@ class RobotSpec:
             str: The prim under ``{ENV}/`` for that arm (e.g. ``"LeftArm"``), as placed
                 by :class:`~simscale.envs.yam_bimanual_scene.YamBimanualSceneCfg`.
         """
-        return self.raw["arms"][arm_name.replace("_arm", "")]["prim_root"]
+        return self.articulations[self._by_name[arm_name].articulation].prim_root
 
     # ---- cameras -------------------------------------------------------
     @property
@@ -324,24 +393,12 @@ class RobotSpec:
                 ``keypoints`` the ``[tip, base1, base2]`` pad points (3-lists) in the
                 finger-link frame.
         """
-        keypoint_overrides = self.gripper_model_config.get("finger_keypoints", {})
-        unknown = sorted(set(keypoint_overrides) - set(self.raw["fingers"]))
-        if unknown:
-            raise ValueError(
-                f"Gripper model {self.gripper_model!r} overrides unknown fingers: "
-                f"{unknown}"
-            )
+        if len({frozenset(m.fingers) for m in self.manipulators}) != 1:
+            raise ValueError(f"Expected shared fingers, got {[m.fingers for m in self.manipulators]!r}")
         return {
-            key: {
-                "path": v["path"],
-                "link": v["path"].split("/")[-1],
-                "sensor_path": v["path"],
-                "keypoints": [
-                    list(point)
-                    for point in keypoint_overrides.get(key, v["keypoints"])
-                ],
-            }
-            for key, v in self.raw["fingers"].items()
+            f.key: {"path": f.path, "link": f.path.split("/")[-1], "sensor_path": f.path,
+                    "keypoints": [list(point) for point in f.keypoints_m]}
+            for f in self.manipulators[0].fingers
         }
 
     @property
@@ -355,8 +412,10 @@ class RobotSpec:
 
     @property
     def attach_link_name(self) -> str:
-        """Last path segment of :attr:`attach_link` (the link name, e.g. ``"link_6"``)."""
-        return self.attach_link.split("/")[-1]
+        values = {m.attach_body for m in self.manipulators}
+        if len(values) != 1:
+            raise ValueError(f"Expected shared attach_body, got {values!r}")
+        return values.pop()
 
     def contact_sensor_name(self, arm_name: str, finger_key: str) -> str:
         """Scene attribute name for one finger's contact sensor.
@@ -381,12 +440,10 @@ class RobotSpec:
                 is :meth:`contact_sensor_name` and ``prim_subpath`` is
                 ``"<prim_root>/<finger_path>"`` (e.g. ``"LeftArm/arm/left_finger"``).
         """
-        fingers = self.fingers
         return {
             arm_name: [
-                (self.contact_sensor_name(arm_name, fkey),
-                 f"{self.arm_prim_root(arm_name)}/{finger['sensor_path']}")
-                for fkey, finger in fingers.items()
+                (self.contact_sensor_name(arm_name, f.key), f"{self.arm_prim_root(arm_name)}/{f.path}")
+                for f in self._by_name[arm_name].fingers
             ]
             for arm_name in self.arm_names
         }
