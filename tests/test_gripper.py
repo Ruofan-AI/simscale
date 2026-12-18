@@ -1,0 +1,94 @@
+import ast
+import unittest
+from pathlib import Path
+
+import torch
+
+from simscale.robot.manipulator import GripperSpec, Side
+from simscale.robot.spec import get_robot
+
+
+class GripperTest(unittest.TestCase):
+    def test_direction_comparisons(self):
+        envs = Path(__file__).resolve().parents[1] / "simscale/envs"
+        violations = []
+        for path in (
+            "tasks/yam_bimanual_env.py",
+            "tasks/hang_mug_on_tree_manager.py",
+            "tasks/put_charger_in_drawer_manager.py",
+            "mimic/put_charger_in_drawer_mimic_env.py",
+        ):
+            source = (envs / path).read_text()
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.Compare):
+                    continue
+                operands = [node.left, *node.comparators]
+                for left, op, right in zip(operands, node.ops, node.comparators):
+                    if isinstance(op, (ast.Lt, ast.Gt, ast.LtE, ast.GtE)):
+                        text = " ".join(ast.get_source_segment(source, x) for x in (left, right))
+                        if "_command" in text or "gripper_idx" in text:
+                            violations.append(f"{path}:{node.lineno}")
+        self.assertFalse(violations, violations)
+
+    def test_invalid_overrides_fail_at_load(self):
+        for override in (
+            None, {"command_joint": " "}, {"command_joint": 1},
+            {"mirror_joints": "joint"}, {"mirror_joints": [""]},
+            {"mirror_joints": ["a", "a"]}, {"mirror_joints": ["left_finger"]},
+            {"left_finger_open_pos": 0.0}, {"right_finger_closed_pos": True},
+            {"left_finger_closed_pos": float("nan")}, {"right_finger_open_pos": float("inf")},
+            {"left_finger_open_pos": "-0.05"},
+        ):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                get_robot(overrides={"gripper": override})
+
+    def test_out_of_range_integer_names_the_value(self):
+        with self.assertRaisesRegex(ValueError, str(10**309)):
+            get_robot(overrides={"gripper": {"left_finger_closed_pos": 10**309}})
+
+    def test_float32_travel_must_be_finite_and_nonzero(self):
+        for start, end in ((0.04, 0.0400000001), (0.0, 1e39), (-3e38, 3e38)):
+            with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "travel"):
+                GripperSpec("finger", (), start, end)
+
+    def test_tensor_closure_at_nonzero_endpoints(self):
+        for sign in (1, -1):
+            gripper = GripperSpec("finger", (), sign * 0.0475, sign * 0.04)
+            for dtype in (torch.float32, torch.float64):
+                with self.subTest(sign=sign, dtype=dtype):
+                    endpoints = torch.tensor([gripper.open_m, gripper.closed_m], dtype=dtype)
+                    self.assertEqual(gripper.closure(endpoints).tolist(), [0.0, 1.0])
+
+    def test_task_overrides_are_per_side(self):
+        spec = get_robot(overrides={"gripper": {
+            "finger_friction": 0.5, "right_finger_open_pos": 0.05, "right_finger_closed_pos": 0.01,
+        }})
+        self.assertEqual(spec.finger_friction, 0.5)
+        self.assertEqual(spec.gripper_for(Side.LEFT).open_m, -0.0475)
+        right = spec.gripper_for(Side.RIGHT)
+        self.assertEqual((right.open_m, right.closed_m), (0.05, 0.01))
+        self.assertEqual((spec.finger_open("right"), spec.finger_closed("right")), (0.05, 0.01))
+        self.assertTrue(right.opens(0.03, 0.04, 1e-6))
+        self.assertEqual(right.grasp_limit_m(torch.tensor(0.012), 0.005), torch.tensor(0.01))
+
+    def test_mirrored_directions(self):
+        yam = get_robot().gripper_for(Side.LEFT)
+        self.assertEqual(yam, GripperSpec("left_finger", ("right_finger",), -0.0475, 0.0))
+        mirror = GripperSpec("left_finger", ("right_finger",), 0.0475, 0.0)
+        for gripper, sign in ((yam, 1), (mirror, -1)):
+            with self.subTest(gripper=gripper):
+                self.assertEqual(gripper.closure(gripper.open_m), 0.0)
+                self.assertEqual(gripper.closure(gripper.closed_m), 1.0)
+                self.assertEqual(gripper.closure(gripper.open_m / 2), 0.5)
+                step = 1 / 128
+                prev = sign * torch.full((5,), -2 * step)
+                cmd = sign * torch.arange(-4, 1) * step
+                self.assertEqual(gripper.opens(prev, cmd, step).tolist(), [True, False, False, False, False])
+                self.assertEqual(gripper.closes(prev, cmd, step).tolist(), [False, False, False, False, True])
+                self.assertEqual(gripper.opened_by(prev, cmd, step).tolist(), [True, True, False, False, False])
+                limit = gripper.grasp_limit_m(cmd, step)
+                self.assertEqual(limit.tolist(), [sign * x * step for x in (-3, -2, -1, 0, 0)])
+                self.assertEqual(gripper.past_limit(prev, limit).tolist(), [True, False, False, False, False])
+                p = torch.tensor(-0.02 * sign, dtype=torch.float32)
+                self.assertFalse(gripper.opens(p, p - sign * 1e-6, 1e-6))
+                self.assertFalse(gripper.closes(p, p + sign * 1e-6, 1e-6))

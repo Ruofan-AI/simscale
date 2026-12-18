@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from sys import float_info
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+
+class Side(Enum):
+    LEFT = "left"
+    RIGHT = "right"
+
+
+@dataclass(frozen=True)
+class GripperSpec:
+    """The command joint and its mirrors share one position in metres."""
+
+    command_joint: str
+    mirror_joints: tuple[str, ...]
+    open_m: float
+    closed_m: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mirror_joints, tuple):
+            raise ValueError(f"Expected a tuple of mirror joints, got {self.mirror_joints!r}")
+        joints = (self.command_joint, *self.mirror_joints)
+        for joint in joints:
+            if not isinstance(joint, str) or not joint.strip():
+                raise ValueError(f"Invalid gripper joint name {joint!r}")
+        if len(set(joints)) != len(joints):
+            raise ValueError(f"Repeated gripper joint in {joints!r}")
+        for position in (self.open_m, self.closed_m):
+            if type(position) not in (int, float) or not -float_info.max <= position <= float_info.max:
+                raise ValueError(f"Invalid gripper position {position!r} m")
+        with np.errstate(over="ignore", invalid="ignore"):
+            travel_m = np.float32(self.closed_m) - np.float32(self.open_m)
+        if not np.isfinite(travel_m) or travel_m == 0:
+            raise ValueError(f"Invalid float32 travel from {self.open_m} to {self.closed_m} m")
+
+    @property
+    def _increasing_closes(self) -> bool:
+        return self.closed_m > self.open_m
+
+    def closure(self, position_m: float | Tensor) -> float | Tensor:
+        closed_m: float | Tensor = self.closed_m
+        if not isinstance(position_m, (float, int)) and position_m.is_floating_point():
+            closed_m = position_m.new_tensor(closed_m)
+        return (position_m - self.open_m) / (closed_m - self.open_m)
+
+    def opens(self, previous_m: float | Tensor, command_m: float | Tensor, margin_m: float) -> bool | Tensor:
+        if self._increasing_closes:
+            return command_m < previous_m - margin_m
+        return command_m > previous_m + margin_m
+
+    def closes(self, previous_m: float | Tensor, command_m: float | Tensor, margin_m: float) -> bool | Tensor:
+        if self._increasing_closes:
+            return command_m > previous_m + margin_m
+        return command_m < previous_m - margin_m
+
+    def opened_by(self, previous_m: Tensor, command_m: Tensor, delta_m: float) -> Tensor:
+        if self._increasing_closes:
+            return previous_m - command_m >= delta_m
+        return command_m - previous_m >= delta_m
+
+    def grasp_limit_m(self, measured_m: Tensor, extra_m: float) -> Tensor:
+        if self._increasing_closes:
+            return (measured_m + extra_m).clamp(max=self.closed_m)
+        return (measured_m - extra_m).clamp(min=self.closed_m)
+
+    def past_limit(self, command_m: Tensor, limit_m: Tensor) -> Tensor:
+        if self._increasing_closes:
+            return command_m > limit_m
+        return command_m < limit_m

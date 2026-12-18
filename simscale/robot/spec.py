@@ -18,6 +18,7 @@ from pathlib import Path
 import yaml
 
 from simscale.configs.loader import deep_merge
+from simscale.robot.manipulator import GripperSpec, Side
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
@@ -44,6 +45,24 @@ class RobotSpec:
         """
         self.name = name
         self.raw = data
+        gripper = data.get("gripper")
+        if not isinstance(gripper, dict):
+            raise ValueError(f"Expected a gripper mapping, got {gripper!r}")
+        mirrors = gripper.get("mirror_joints")
+        if not isinstance(mirrors, list):
+            raise ValueError(f"Expected a list of mirror_joints, got {mirrors!r}")
+        self._grippers = {
+            side: GripperSpec(
+                command_joint=gripper.get("command_joint"),
+                mirror_joints=tuple(mirrors),
+                open_m=gripper.get(f"{side.value}_finger_open_pos"),
+                closed_m=gripper.get(f"{side.value}_finger_closed_pos"),
+            )
+            for side in Side
+        }
+
+    def gripper_for(self, side: Side) -> GripperSpec:
+        return self._grippers[side]
 
     # ---- gripper -------------------------------------------------------
     @property
@@ -115,7 +134,7 @@ class RobotSpec:
         Returns:
             float: The finger's fully-open linear joint position in meters.
         """
-        return self.raw["gripper"][f"{side}_finger_open_pos"]
+        return self.gripper_for(Side(side)).open_m
 
     def finger_closed(self, side: str) -> float:
         """Closed joint position of one finger.
@@ -126,7 +145,7 @@ class RobotSpec:
         Returns:
             float: The finger's fully-closed linear joint position in meters.
         """
-        return self.raw["gripper"][f"{side}_finger_closed_pos"]
+        return self.gripper_for(Side(side)).closed_m
 
     @property
     def gripper_delta_per_step(self) -> float:
@@ -474,9 +493,7 @@ def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
     ``overrides`` is an optional nested dict deep-merged over the parsed YAML before the
     spec is built — the generic channel through which a task can override *any* robot
     property (e.g. ``{"physics": {"disable_gravity": False}}`` or ``{"controller":
-    {"joint1": {"stiffness": 60.0}}}``). Because every :class:`RobotSpec` accessor reads lazily from
-    the merged document, no per-field wiring is needed: a key present in the YAML is
-    overridable here. Callers that want the robot's own defaults pass ``overrides=None``.
+    {"joint1": {"stiffness": 60.0}}}``). The spec parses gripper limits after this merge.
 
     Args:
         name (str): Robot name (the YAML stem under ``configs/robot/``).
