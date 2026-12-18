@@ -22,6 +22,7 @@ NOT_WIDTHS = ((MIMIC, "PHYSX_BASE_DOF"), (NUMERICS, "DAMPING_RETRIES"))
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 WIDTHS = frozenset((6, 7, 12, 13, 14))
 
+
 @dataclass(frozen=True)
 class Review:
     path: str
@@ -33,11 +34,13 @@ class Review:
         if not all(s.strip() for s in (self.path, self.function, self.expression, self.reason)):
             raise ValueError(f"Empty review field in {self!r}")
 
+
 REVIEWS = (
     Review(WORKER, "main", "_factory(args.policy)", "policy entry point until 001.26"),
     Review(WORKER, "_factory", "importlib.import_module(module_name)", "policy until 001.26"),
     Review(WRAPPER, "create_policy", "importlib.import_module(module_name)", "model until 001.26"),
-    Review(SETTINGS, "resolve_task_settings", "importlib.import_module(f'simscale.envs.tasks.{stem}_manager_cfg')", "stem comes from the three fixed task names"),
+    Review(SETTINGS, "resolve_task_settings", "importlib.import_module(f'simscale.envs.tasks.{stem}_manager_cfg')",
+           "stem comes from the three fixed task names"),
     Review("simscale/utils/jparse_ik.py", "jparse_pseudo_inverse", "gains[:3]", "Cartesian position gains"),
     Review("simscale/utils/jparse_ik.py", "jparse_pseudo_inverse", "gains[3:]", "Cartesian orientation gains"),
     Review("simscale/utils/replay.py", "__init__", "joints[1:]", "joint observations after the first time step"),
@@ -53,29 +56,41 @@ REVIEWS = (
            "one requested gripper scalar"),
 )
 
+
 def shared(path, tracked):
     robot = re.match(r"simscale/robot/([^/]+)/", path)
     return (path.startswith(("scripts/", "simscale/")) and path.endswith(".py")
             and path != "scripts/run_yam_hardware.py" and not re.fullmatch(r"scripts/checks/check_yam_[^/]*\.py", path)
             and not (robot and f"simscale/configs/robot/{robot[1]}.yaml" in tracked))
 
+
 def words(pattern):
     return re.compile(r"(?<![^\W_])(?:" + pattern + r")(?![^\W_])")
 
+
 NAMES = words(r"joint[1-6]|rootJoint_arm|link_[1-6]|camera_(?:mount|frame|d405)|(?:left|right)_(?:arm|finger)"
               r"|LeftArm|RightArm|joint\[1-6\]")
+CONFIG = words("cfg|config")
 BODY_LOOKUP = words("body(?!_(?:cfg|config))|bodies|link_names")
 BODIES = words("body_(?:pos|quat|pose|lin_vel|ang_vel|vel|state)")
 COLUMNS = words("joint_(?:pos|vel|acc|effort)|arm_joint|actions?|processed_actions|state_history|q|qs|q_des|qd|gains|kp|kd")
 LOADERS = frozenset(("import_module __import__ run_module _run_module_as_main run_path spec_from_file_location exec_module load_module "
                      "SourceFileLoader SourcelessFileLoader spec_from_loader exec eval resolve_name _factory create_policy").split())
 
+
 def number(node, types):
     node = node.operand if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)) else node
     return isinstance(node, ast.Constant) and type(node.value) in types
 
+
 def string_key(key):
     return isinstance(key, ast.JoinedStr) or isinstance(getattr(key, "value", None), str)
+
+
+def configuration(text, aliases):
+    root = re.match(r"\w+", text)
+    return CONFIG.search(text) or root and all(map(CONFIG.search, aliases.get(root[0], ("",))))
+
 
 def fixed_index_rank(node, aliases):
     items = []
@@ -83,18 +98,34 @@ def fixed_index_rank(node, aliases):
         items[:0] = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
         node = node.value
     root = ast.unparse(node)
-    text = root + " " + " ".join(aliases.get(n.id, "") for n in ast.walk(node) if isinstance(n, ast.Name))
+    origins = aliases.get(root, frozenset()) - {""}
+    names = (n.id for n in ast.walk(node) if isinstance(n, ast.Name))
+    text = " ".join([root, *(value for name in names for value in aliases.get(name, ()))])
     body, column = BODIES.search(text), COLUMNS.search(text)
-    if not items or not (body or column) or root.endswith(".shape") or all(v.endswith(".shape") for v in aliases.get(root, "").split(" ")):
+    if not items or not (body or column):
+        return 0
+    if root.endswith(".shape") or origins and all(v.endswith(".shape") for v in origins):
+        return 0
+    if len(items) == 1 and origins and all(v.startswith(("zip(", "enumerate(")) and v.endswith(")[_]") for v in origins):
         return 0
     limits = "limits" in text
-    first = 0 if re.search(r"""(?<!['"])\](?: |$)""", aliases.get(root, "")) else 1
+    first = 0 if any(re.search(r"""(?<!['"])\]$""", value) for value in origins) else 1
     selected = items[first:-1] if body or limits else []
     pose = not column and ast.unparse(items[-1]) in (":3", "0:3", "3:", "3:7")
-    if (len(items) == 1 or not limits) and not pose:
+    if not pose and (len(items) == 1 or not limits or any(COLUMNS.search(v) and "limits" not in v for v in origins)):
         selected.append(items[-1])
+    for index in selected if body else ():
+        if configuration(ast.unparse(index), aliases):
+            continue
+        if isinstance(index, ast.Subscript) and root_body(index.slice, aliases):
+            return len(items)
+        if isinstance(index, ast.Call) and getattr(index.func, "attr", None) == "get" and index.args and root_body(index.args[0], aliases):
+            return len(items)
+        if isinstance(index, ast.Name) and any(s.endswith("['arm']") for s in aliases.get(index.id, ())):
+            return len(items)
     bounds = (b for i in selected for b in ((i.lower, i.upper) if isinstance(i, ast.Slice) else (i,)))
     return len(items) if any(number(bound, (int,)) for bound in bounds) else 0
+
 
 def built_name(node):
     def parts_of(n):
@@ -104,6 +135,7 @@ def built_name(node):
                and (re.match(r"_arm(?![^\W_])", part.value)
                     or part.value.endswith(("joint", "link_")) and i + 1 < len(parts)
                     and not isinstance(parts[i + 1], ast.Constant)) for i, part in enumerate(parts))
+
 
 def check_inputs(path, source):
     for node in ast.walk(tree := ast.parse(source, path)):
@@ -130,9 +162,10 @@ def check_inputs(path, source):
     if actual != expected:
         raise AssertionError(f"{path}: review the inputs matching {names} ({actual})")
 
+
 def loader_symbols(path, tree):
-    modules = {"importlib", "runpy", "builtins", "pkgutil", "__builtins__", "__main__"}
-    known = LOADERS | modules | {"vars", "getattr"}
+    modules = {"importlib", "importlib.util", "importlib.machinery", "runpy", "builtins", "pkgutil", "__builtins__", "__main__"}
+    known = LOADERS | modules | {"vars", "getattr", "copy", "clone"}
     names, assignments = {name: {name} for name in known}, []
     shadowed, owners = set(), {}
     module = path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
@@ -156,17 +189,22 @@ def loader_symbols(path, tree):
                 alias = item.asname or item.name
                 if isinstance(node, ast.ImportFrom):
                     shadowed.add((scope[-1], alias))
-                source = "__main__" if full == module else item.name
+                source = "__main__" if full == module else full if full in modules else item.name
                 if base == module or source in known:
                     assignments.extend((p + alias, ast.Name(source)) for p in prefixes)
-        if isinstance(node, ast.Assign):
-            assignments.extend((p + t.id, node.value) for t in node.targets if isinstance(t, ast.Name) for p in prefixes)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            assignments.extend((p + t.id, node.value) for t in targets if isinstance(t, ast.Name) for p in prefixes)
         for child in ast.iter_child_nodes(node):
             collect(child, scope)
 
     def symbol(node):
         callee = symbol(node.func) if isinstance(node, ast.Call) else set()
         match node:
+            case ast.Call() if callee & {"import_module", "__import__"}:
+                name = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+                if isinstance(name, ast.Constant) and name.value in modules:
+                    return {name.value}
             case ast.Call(args=[obj, ast.Constant(value=str(key)), *_]) if "getattr" in callee:
                 return symbol(ast.Attribute(obj, key, ast.Load()))
             case ast.Subscript(value=ast.Attribute(attr="modules"), slice=key) if getattr(key, "value", module) in (module, "__main__"):
@@ -175,7 +213,10 @@ def loader_symbols(path, tree):
                 if (not isinstance(node, ast.Call) or callee & {"getattr", "vars"}) and symbol(owner) & modules:
                     raise AssertionError(f"Indirect loader {ast.unparse(node)}")
             case ast.Attribute(value=obj, attr=key):
-                if "__main__" in symbol(obj) or ast.unparse(obj).split(".")[-1] == module.split(".")[-1]:
+                owner = symbol(obj)
+                if "importlib" in owner and f"importlib.{key}" in modules:
+                    return {f"importlib.{key}"}
+                if "__main__" in owner or ast.unparse(obj).split(".")[-1] == module.split(".")[-1]:
                     return names.get(key, set())
                 package = isinstance(obj, ast.Name) and obj.id in packages and not any((s, obj.id) in shadowed for s in owners[obj])
                 return ({key} & known) if package else ({key} & known) | names.get("." + key, set())
@@ -189,59 +230,97 @@ def loader_symbols(path, tree):
             names.setdefault(name, set()).update(symbol(value))
     return symbol
 
+
 def root_body(node, aliases):
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        node = node.value
     if isinstance(node, ast.Name):
-        return "'arm'" in aliases.get(node.id, "").split()
+        return "'arm'" in aliases.get(node.id, ())
     parts = ast.iter_child_nodes(node) if isinstance(node, (ast.JoinedStr, ast.FormattedValue)) else getattr(node, "elts", ())
     parts = (node.body, node.orelse) if isinstance(node, ast.IfExp) else parts
     return getattr(node, "value", None) == "arm" or any(root_body(p, aliases) for p in parts)
 
-def bind(target, value, aliases, *, merge=False, inputs=None):
-    inputs = aliases.copy() if inputs is None else inputs
-    if isinstance(value, ast.IfExp):
-        bind(target, value.body, aliases, merge=merge, inputs=inputs)
-        bind(target, value.orelse, aliases, merge=True, inputs=inputs)
-    elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
-        for name, item in zip(target.elts, value.elts):
-            bind(name, item, aliases, merge=merge, inputs=inputs)
-    elif isinstance(target, ast.Name):
-        prior = aliases.get(target.id, "") if merge else ""
-        name = ""
-        match value:
-            case ast.Dict(keys=keys, values=values):
-                sources = (ast.unparse(v) for k, v in zip(keys, values) if k is None or isinstance(v, (ast.Attribute, ast.Subscript)))
-                mapping = target.id != "body" or not keys or not all(isinstance(v, ast.Constant) for v in values)
-                origins = [target.id if mapping else "", *(inputs.get(s, s) for s in sources)]
-                name = "{}" if words("cfg|config").search(target.id) else next((s for s in origins if BODY_LOOKUP.search(s)), "{}")
-            case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value="arm"):
-                name = ast.unparse(value)
-            case ast.Call(func=ast.Attribute(value=owner, attr="clone" | "detach" | "copy")):
-                name = ast.unparse(value.args[0] if value.args and ast.unparse(owner) in ("torch", "copy", "np", "numpy") else owner)
-            case ast.Call(func=ast.Attribute(attr="get"), args=[(ast.Constant() | ast.JoinedStr()) as key, *_]):
-                name = f"[{ast.unparse(key)}]"
-        source = name if isinstance(value, ast.Dict) or BODIES.search(name) or COLUMNS.search(name) else re.sub(
-            r"^\w+", lambda m: inputs.get(m[0]) or m[0], name)
-        aliases[target.id] = (prior + " " + source).strip()
 
 def scan(path, source, reviews=REVIEWS):
     expected = [(r.function, r.expression) for r in reviews if r.path == path]
     symbol = loader_symbols(path, tree := ast.parse(source, path))
     seen, sites, deferred = Counter(), [], [(tree, {})]
 
+    def bind(target, value, aliases, *, merge=False, inputs=None):
+        inputs = aliases.copy() if inputs is None else inputs
+        if isinstance(value, ast.IfExp):
+            bind(target, value.body, aliases, merge=merge, inputs=inputs)
+            bind(target, value.orelse, aliases, merge=True, inputs=inputs)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+            for name, item in zip(target.elts, value.elts):
+                bind(name, item, aliases, merge=merge, inputs=inputs)
+        elif isinstance(target, ast.Name):
+            prior = aliases.get(target.id, frozenset()) if merge else frozenset()
+            name = ""
+            match value:
+                case ast.Dict(keys=keys, values=values):
+                    sources = (ast.unparse(v) for k, v in zip(keys, values) if k is None or isinstance(v, (ast.Attribute, ast.Subscript)))
+                    mapping = target.id != "body" or not keys or not all(isinstance(v, ast.Constant) for v in values)
+                    origins = [target.id if mapping else "", *(s for key in sources for s in inputs.get(key, (key,)))]
+                    name = target.id if CONFIG.search(target.id) else next((s for s in origins if BODY_LOOKUP.search(s)), "{}")
+                case (ast.List() | ast.Tuple() | ast.Set() | ast.JoinedStr() | ast.Subscript()) if root_body(value, inputs):
+                    name = "'arm'"
+                case (ast.Subscript(value=obj, slice=key) |
+                      ast.Call(func=ast.Attribute(value=obj, attr="get"), args=[key, *_])) if root_body(key, inputs):
+                    owner = ast.unparse(obj)
+                    name = "" if configuration(owner, inputs) else f"{owner}['arm']"
+                case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value="arm"):
+                    name = ast.unparse(value)
+                case ast.Call(func=ast.Name() as fn, args=[item, *_]) if symbol(fn) & {"copy", "clone"}:
+                    name = ast.unparse(item)
+                case ast.Call(func=ast.Attribute(value=owner, attr="clone" | "detach" | "copy")):
+                    free_function = value.args and ast.unparse(owner) in ("torch", "copy", "np", "numpy")
+                    name = ast.unparse(value.args[0] if free_function else owner)
+                case ast.Call(func=ast.Attribute(attr="get"), args=[(ast.Constant() | ast.JoinedStr()) as key, *_]):
+                    name = f"[{ast.unparse(key)}]"
+            root = re.match(r"^\w+", name)
+            if root and not (isinstance(value, ast.Dict) or BODIES.search(name) or COLUMNS.search(name)):
+                sources = inputs.get(root[0], (root[0],))
+                aliases[target.id] = prior.union((s or root[0]) + name[root.end():] for s in sources)
+            else:
+                aliases[target.id] = prior.union((name,))
+
+    def bind_iteration(target, iterable, aliases, inputs):
+        match iterable, getattr(target, "elts", ()):
+            case ast.Call(func=ast.Name(id="enumerate"), args=[items, *_]), [_, row]:
+                bind_iteration(row, items, aliases, inputs)
+            case ast.Call(func=ast.Name(id="zip"), args=streams), [_, *_] as variables:
+                for variable, stream in zip(variables, streams):
+                    bind_iteration(variable, stream, aliases, inputs)
+            case _:
+                for i, item in enumerate(getattr(iterable, "elts", [ast.Subscript(iterable, ast.Name("_"))])):
+                    bind(target, item, aliases, merge=i > 0, inputs=inputs)
+
+    def join(target, other):
+        for name, origins in other.items():
+            target[name] = origins.union(target.get(name, ()))
+
     def visit(node, aliases, function="", parent=None, ignore_width=False):
         if isinstance(node, (*SCOPES, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             aliases, function = aliases.copy(), getattr(node, "name", function)
-        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            target, iterable = node.target, node.iter
-            match iterable, getattr(target, "elts", ()):
-                case ast.Call(func=ast.Name(id="enumerate"), args=[items, *_]), [_, row]:
-                    target, iterable = row, items
-            for i, item in enumerate(getattr(iterable, "elts", [iterable])):
-                bind(target, item, aliases, merge=i > 0)
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.comprehension)):
+            visit(node.test if isinstance(node, ast.While) else node.iter, aliases, function, node, ignore_width)
+            before = aliases.copy()
+            if not isinstance(node, ast.While):
+                visit(node.target, aliases, function, node, ignore_width)
+                bind_iteration(node.target, node.iter, aliases, before)
+            if isinstance(node, ast.comprehension):
+                for condition in node.ifs:
+                    visit(condition, aliases, function, node, ignore_width)
+            else:
+                for statement in node.body:
+                    visit(statement, aliases, function, node)
+                join(aliases, before)
+                for statement in node.orelse:
+                    visit(statement, aliases, function, node)
+            return
         if isinstance(node, ast.withitem) and node.optional_vars:
             bind(node.optional_vars, node.context_expr, aliases)
-        if isinstance(node, ast.arg):
-            aliases.pop(node.arg, None)
         targets = ()
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -261,9 +340,10 @@ def scan(path, source, reviews=REVIEWS):
                 raise AssertionError(f"{path}:{node.lineno} indirect loader {ast.unparse(node)}")
         if isinstance(node, (ast.Call, ast.Subscript, ast.keyword, ast.Compare)):
             target = node.func if isinstance(node, ast.Call) else node.value if isinstance(node, ast.Subscript) else node
-            names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name) and not root_body(n, aliases)]
-            lookup = " ".join([*(k for k in names if k.endswith("_names") or not re.search(r"""\[['"]|\{\}""", aliases.get(k, ""))),
-                               *(aliases.get(k, "") for k in names),
+            names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name) and (n.id.endswith("_names") or not root_body(n, aliases))]
+            keys = {name for name in names if any(re.search(r"""\[['"]|\{\}""", s) for s in aliases.get(name, ()))}
+            lookup = " ".join([*(k for k in names if k.endswith("_names") or k not in keys),
+                               *(s for k in names for s in aliases.get(k, ())),
                                *(n.attr for n in ast.walk(target) if isinstance(n, ast.Attribute)),
                                target.arg if isinstance(target, ast.keyword) and target.arg else ""])
             args = [a.value if isinstance(a, ast.keyword) else a for a in ast.iter_child_nodes(node)]
@@ -287,17 +367,45 @@ def scan(path, source, reviews=REVIEWS):
         if isinstance(node, ast.If):
             visit(node.test, aliases, function, node)
             alternate = aliases.copy()
-            for statement in node.body + node.orelse:
-                visit(statement, alternate if statement in node.orelse else aliases, function, node)
-            for name, other in alternate.items():
-                if other != (value := aliases.get(name, "")):
-                    aliases[name] = (value + " " + other).strip()
+            for statement in node.body:
+                visit(statement, aliases, function, node)
+            for statement in node.orelse:
+                visit(statement, alternate, function, node)
+            join(aliases, alternate)
+            return
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            exceptional = aliases.copy()
+            for statement in node.body:
+                visit(statement, aliases, function, node)
+                join(exceptional, aliases)
+            for statement in node.orelse:
+                visit(statement, aliases, function, node)
+            for handler in node.handlers:
+                branch = exceptional.copy()
+                visit(handler, branch, function, node)
+                join(aliases, branch)
+            if node.finalbody:
+                join(exceptional, aliases)
+                assigned = {n.id for stmt in node.finalbody for n in ast.walk(stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+                for statement in node.finalbody:
+                    visit(statement, exceptional, function, node)
+                aliases.update((k, v) for k, v in exceptional.items() if k in assigned)
             return
         for child in sorted(ast.iter_child_nodes(node), key=lambda n: (type(n) != ast.comprehension, type(n) in (*SCOPES, ast.arg))):
             if isinstance(child, ast.Lambda) and getattr(node, "func", None) is not child:
                 deferred.append((child, aliases, function, node, ignore_width))
             else:
                 visit(child, aliases, function, node, ignore_width)
+        if isinstance(node, ast.arguments):
+            inputs = aliases.copy()
+            for arg in ast.iter_child_nodes(node):
+                if isinstance(arg, ast.arg):
+                    aliases.pop(arg.arg, None)
+            positional = node.posonlyargs + node.args
+            pairs = zip(positional[len(positional) - len(node.defaults):], node.defaults)
+            for arg, value in (*pairs, *zip(node.kwonlyargs, node.kw_defaults)):
+                if value is not None:
+                    bind(ast.Name(arg.arg), value, aliases, inputs=inputs)
         for target in targets:
             bind(target, node.value, aliases)
 
@@ -308,6 +416,7 @@ def scan(path, source, reviews=REVIEWS):
     if expected and reviews is REVIEWS:
         check_inputs(path, source)
     return sites
+
 
 class RobotNamesTest(unittest.TestCase):
     def test_scope(self):
@@ -321,77 +430,126 @@ class RobotNamesTest(unittest.TestCase):
         self.assertFalse(scan(NUMERICS, "DAMPING_RETRIES = 6", ()))
         self.assertTrue(scan(NUMERICS, "def f(): DAMPING_RETRIES = 6", ()))
 
+    def test_alias_paths(self):
+        for source in ("keys = ['arm']\nfor k in keys: robot.find_bodies(k)", "keys = ['arm']\nrobot.find_bodies(keys[0])",
+                       "for pair in enumerate(actions): pair[1][2]", "data = joint_pos_limits\nfor actions in batches: data = actions\ndata[:, 1]",
+                       "data = joint_pos_limits if limited else actions\ndata[:, 1]", "keys = ['arm']\nrobot.find_bodies(keys)",
+                       "data = joint_pos_limits\ntry: data = actions\nfinally: cleanup()\ndata[:, 1]",
+                       *(f"body = {{'arm': 1}}\nidx = {lookup}\nrobot.data.body_pos_w[:, idx, :]" for lookup in ("body['arm']", "body.get('arm')")),
+                       "body = {'arm': 1}\nrobot.data.body_pos_w[:, body.get('arm'), :]",
+                       "data = actions\ntry: data = labels\nfinally: data = actions if flag else labels\ndata[:, 2]",
+                       "body_names = ['arm', 'tool']\nbody_names.index('arm')", "for i, row in zip(ids, joint_pos_limits): row[2, 0]",
+                       "body = {'arm': 1}\nkey = 'arm'\nidx = body[key]\nbody_pos_w[:, idx, :]",
+                       "[row[2] for i, row in zip(range(len(actions)), actions)]", "values=actions\nwhile run: values=other\nvalues[:, 2]",
+                       *(f"def selected({param}): return values[:, 2]" for param in ("values=actions", "*, values=actions", "values=actions, /")),
+                       *(f"from {mod} import {fn}\nvalues = {fn}(actions)\nvalues[:, 2]" for mod, fn in (("copy", "copy"), ("torch", "clone"))),
+                       *(f"values = actions\nfor other in others: values = other\n{end}values[:, 2]" for end in ("", "else: ")),
+                       *(f"values = actions\ntry: values = others['alternate']\n{end}: values[:, 2]"
+                         for end in ("except KeyError", "except* KeyError", "finally")),
+                       "values=actions\ntry: load()\nexcept ValueError: values=other\nelse: values[:, 2]",
+                       *(f"body = {{'arm': 1}}\nrobot.data.body_pos_w[:, body['arm']{tail}]" for tail in ("", ", :"))):
+            self.assertTrue(scan("scripts/test.py", source), source)
+
+    def test_indirect_module_loads(self):
+        for source in (
+            *(f"import importlib\nrunner{annotation} = importlib.import_module('runpy')\n"
+              "getattr(runner, 'run_' + 'path')('scripts/checks/check_yam_demos.py')" for annotation in ("", ": object")),
+            "import importlib.machinery as m\ngetattr(m, 'Source' + 'FileLoader')('mod', 'scripts/checks/check_yam_demos.py')",
+            "import importlib.util as util\ngetattr(util, 'spec_' + 'from_file_location')('mod', 'scripts/checks/check_yam_demos.py')",
+            "from importlib import import_module\nrunner = import_module(name='runpy')\ngetattr(runner, 'run_' + 'path')(path)",
+        ):
+            with self.subTest(source=source), self.assertRaises(AssertionError):
+                scan("simscale/robot/spec.py", source)
+
     def test_sites(self):
-        for source in ('r = "arm"\nrobot.body_names.index(r)', 'obs[f"{side}_joint_pos"][:, 2]', 'robot.body_names.index(f"arm")', "q[3]", "kp[5]", "size = 6",
-                       'body_indices = {"arm": 0}\nbody_indices["arm"]', 'frames = {"arm": robot.bodies[0]}\nframes["arm"]', "x = torch.clone(q)\nx[3]",
-                       "x = copy.copy(actions)\nx[3]", "actions[7]", *(f"x = arm.data.joint_pos.torch.{op}()\nx[:, 2]" for op in ("clone", "detach", "copy")),
-                       '"joint" + ("" + str(i))', 'body_ids = {**robot.body_ids}\nbody_ids["arm"]', "actions = data\nrow = actions[i]\nrow[2]", "q[3]['k']",
-                       'link_names.index("arm")', 'ids = {**robot.body_ids}\nids["arm"]', 'body_ids = {"arm": 1}\nbody_ids["arm"]', "r.right_arm",
-                       'root = "arm"\nroot in robot.body_names', 'ids = robot.body_ids\nd = {**ids}\nd["arm"]', 'robot.body_ids["arm"]', 'side + "_arm"',
-                       'bodies = {}\nfor b in robot.bodies: bodies[b.name] = b\nbodies["arm"]', 'bodies = {"arm": robot.bodies[0]}\nbodies["arm"]',
-                       'bodies = cfg["bodies"]\nbodies = {"arm": 0}\nbodies["arm"]', 'body_ids = {"arm": 1}\nids = body_ids\nids["arm"]', 'f"LeftArm/{key}"',
-                       'body_by_name = {b.name: b}\nbody_by_name["arm"]', '("a" + ("b" + "joint")) + str(i)', """robot.body_names.index(f"{'arm'}")""",
-                       's=robot.body_names\ns.index("arm")', "row = arm.data.body_pose_w.torch[env_id]\nrow[2, :3]", 'x = obs.get(f"{side}_joint_pos")\nx[3]',
-                       'for i, row in enumerate(episode.data["actions"]): fixed = row[2]', 'body_names = cfg.get("body_names", [])\nbody_names.index("arm")',
-                       'robot.body_names.index("arm" if use_root else other)', "x = actions\nx: list\nx[2]", "x = actions\n(lambda: x[2])()\nx = []",
-                       "row = arm.data.joint_pos_limits.torch[env_id]\nrow[2, 0]", 'robot.body_names.index("arm")', 'robot.find_bodies(["arm"])',
-                       '"arm" in robot.body_names', "actions = get_actions()\nx = actions\nx[:, 2]", 'robot.find_bodies(name_keys=["arm"])', 'f"link_{i}"',
-                       'prefix + "joint" + str(i)', "x, y = actions, other\nx[:, 2]", "np.r_[1, 2, -3, 4, 5, 0]", "actions[0][1]", "q = other\nq[-1]",
-                       'SceneEntityCfg("x", body_names=["arm"])', "x = r.joint_pos\ny = x\ny[-1]", "a = body_pose_w\na[:, 2, :3]", "(x := actions)\nx[3]",
-                       "v = actions\ndef f(): return v[3]", "[x[1] for x in actions]", "x = actions\n[x for x in rows]\nx[1]", "for x in actions: x[0]",
-                       "v = actions\nrow = v[i]\nrow[2]", "x = actions\nlambda x: x\nx[2]", "for x in (q, kp): x[3]", '"abc_joint1"', "actions[limits][2]",
-                       "with actions as x: x[3]", "class C:\n def f(self): return x[3]\nx = actions", "q = other\nv = q\nv[3]", "values[6:7]",
-                       "x = actions if flag else q\nx[1]", "joint_pos_limits[:, 1, :]", "x = actions\nif replace: x = other\nelse: y = x[1]",
-                       "joint_vel[:, :3]", "actions[:, :-1]", "x = actions\nif replace: x = other\ny = x[1]", "actions[0, 2]['x']",
+        for source in ('r = "arm"\nrobot.body_names.index(r)', 'obs[f"{side}_joint_pos"][:, 2]', 'robot.body_names.index(f"arm")',
+                       "q[3]", "kp[5]", "size = 6", 'body_indices = {"arm": 0}\nbody_indices["arm"]', "x = torch.clone(q)\nx[3]",
+                       'frames = {"arm": robot.bodies[0]}\nframes["arm"]', "x = copy.copy(actions)\nx[3]", "actions[7]", "q[3]['k']",
+                       *(f"x = arm.data.joint_pos.torch.{op}()\nx[:, 2]" for op in ("clone", "detach", "copy")), "r.right_arm",
+                       '"joint" + ("" + str(i))', 'body_ids = {**robot.body_ids}\nbody_ids["arm"]', 'link_names.index("arm")',
+                       "actions = data\nrow = actions[i]\nrow[2]", 'ids = {**robot.body_ids}\nids["arm"]', 'robot.body_ids["arm"]',
+                       'body_ids = {"arm": 1}\nbody_ids["arm"]', 'root = "arm"\nroot in robot.body_names', 'side + "_arm"',
+                       'ids = robot.body_ids\nd = {**ids}\nd["arm"]', 'bodies = {"arm": robot.bodies[0]}\nbodies["arm"]', 'f"link_{i}"',
+                       'bodies = {}\nfor b in robot.bodies: bodies[b.name] = b\nbodies["arm"]', 'f"LeftArm/{key}"', "actions[0][1]",
+                       'bodies = cfg["bodies"]\nbodies = {"arm": 0}\nbodies["arm"]', 'body_by_name = {b.name: b}\nbody_by_name["arm"]',
+                       'body_ids = {"arm": 1}\nids = body_ids\nids["arm"]', '("a" + ("b" + "joint")) + str(i)', "q = other\nq[-1]",
+                       """robot.body_names.index(f"{'arm'}")""", 's=robot.body_names\ns.index("arm")', "x = actions\nx: list\nx[2]",
+                       "row = arm.data.body_pose_w.torch[env_id]\nrow[2, :3]", 'x = obs.get(f"{side}_joint_pos")\nx[3]', '"abc_joint1"',
+                       'for i, row in enumerate(episode.data["actions"]): fixed = row[2]', "x = actions\n(lambda: x[2])()\nx = []",
+                       'body_names = cfg.get("body_names", [])\nbody_names.index("arm")', 'robot.body_names.index("arm")',
+                       'robot.body_names.index("arm" if use_root else other)', 'robot.find_bodies(["arm"])', "np.r_[1, 2, -3, 4, 5, 0]",
+                       "row = arm.data.joint_pos_limits.torch[env_id]\nrow[2, 0]", '"arm" in robot.body_names', "(x := actions)\nx[3]",
+                       "actions = get_actions()\nx = actions\nx[:, 2]", 'robot.find_bodies(name_keys=["arm"])', "actions[limits][2]",
+                       'prefix + "joint" + str(i)', "x, y = actions, other\nx[:, 2]", 'SceneEntityCfg("x", body_names=["arm"])',
+                       "x = r.joint_pos\ny = x\ny[-1]", "a = body_pose_w\na[:, 2, :3]", "v = actions\ndef f(): return v[3]",
+                       "[x[1] for x in actions]", "x = actions\n[x for x in rows]\nx[1]", "for x in actions: x[0]", "values[6:7]",
+                       "v = actions\nrow = v[i]\nrow[2]", "x = actions\nlambda x: x\nx[2]", "for x in (q, kp): x[3]", "actions[:, :-1]",
+                       "with actions as x: x[3]", "class C:\n def f(self): return x[3]\nx = actions", "q = other\nv = q\nv[3]",
+                       "x = actions if flag else q\nx[1]", "joint_pos_limits[:, 1, :]", "joint_vel[:, :3]", "actions[0, 2]['x']",
+                       "x = actions\nif replace: x = other\nelse: y = x[1]", "x = actions\nif replace: x = other\ny = x[1]",
                        "x = actions\nx, y = other, x\ny[:, 2]", "x = actions if flag else actions.shape\nx[2]"):
             self.assertTrue(scan("scripts/test.py", source), source)
-        for source in ('body = {"arm": 1}\nbody["arm"]', 'from importlib import import_module as load\nload("math")\nnp.load(path)', "model.eval()", '"arm"',
-                       'body_cfg = {"arm": robot.body_names}\nbody_cfg["arm"]', "counts = {key: actions.shape[0]}\ncounts[0]", "d = {k: q}\nd[0]", "v[3:7]",
-                       'body_key = "arm"\nbody_key in cfg', 'cfg["body"]["arm"]', 'body_sensor_ids = cfg["sensor_ids"]\nbody_sensor_ids["arm"]', '"xjoint1"',
+        for source in ("for pair in zip(actions, obs): pair[1]", "for pair in enumerate(actions): pair[0]",
+                       "data = actions\ntry: data = labels\nfinally: cleanup()\ndata[2]", "f(num_envs=sum(n for n in range(6)))",
+                       "joint_pos_limits = bounds\njoint_pos_limits[:, joint, 0]", "dims = actions[rows, :].shape\ndims[0]",
+                       "ids=cfg\nbody_pos_w[:,ids['arm']]", "cfg={'arm':1}\nids=cfg\nidx=ids['arm']\nbody_pos_w[:,idx]",
+                       "limits = None\nif c: limits = robot.data.joint_pos_limits\nlimits[:, j, 1]", 'body = {"arm": 1}\nbody["arm"]',
+                       "dims = None\nif c: dims = actions.shape\ndims[0]", "robot.data.body_pos_w[:, cfg[\"arm\"]]", "model.eval()",
+                       "robot.data.body_pos_w[:, cfg.get(\"arm\")]", '"arm"', 'body_cfg = {"arm": robot.body_names}\nbody_cfg["arm"]',
+                       "cfg={\"arm\":1}\nidx=cfg[\"arm\"]\nrobot.data.body_pos_w[:,idx,:]", "d = {k: q}\nd[0]", "v[3:7]", '"xjoint1"',
+                       'from importlib import import_module as load\nload("math")\nnp.load(path)', 'body_key = "arm"\nbody_key in cfg',
+                       "counts = {key: actions.shape[0]}\ncounts[0]", 'cfg["body"]["arm"]', "joint_pos_limits[:, joint, 0]", "q[()]",
+                       'body_sensor_ids = cfg["sensor_ids"]\nbody_sensor_ids["arm"]', 'b = cfg["body"]\nb["arm"]', 'nobody("arm")',
                        *(f"import numpy as np\nclass Mod:\n from importlib import import_module as load\n{extra}np.load(path)"
                          for extra in ("", "def unrelated(np): return np\n", "def unrelated(): np = None\n")),
-                       "joint_pos_limits[:, joint, 0]", 'b = cfg["body"]\nb["arm"]', 'body_cfg = {"arm": 1}\nbody_cfg["arm"]', "q[()]", 'nobody("arm")',
-                       "class C:\n def f(self):\n  from runpy import run_path as load\nobj.load(path)", 'cfg.get("body", {}).get("arm")', '{"arm": "key"}',
-                       'cfg = {"body": {"arm": 1}}\nbody = cfg.get("body", {})\nbody["arm"]', 'cfg = {"body": {"arm": 1}}\nbody = cfg["body"]\nbody["arm"]',
-                       'importlib.import_module("my_check_yam_tools")', "fn(num_envs=(n := 6))", "f(num_envs=6, figsize=(12, 7))", "q.shape[0]",
-                       'robot.find_bodies(cfg["arm"])', "body_pose_w[:, i, 3:7]", "actions[0, i]", "body_pos.shape[0][1]", "[x for x in actions]\nx[1]",
-                       "x = actions\nx = list()\nx[2]", "load = il.import_module\nload('math')", "x = actions\ndef f(x): return x[2]",
-                       "def f(): x = actions\ndef g(): x[2]"):
+                       'body_cfg = {"arm": 1}\nbody_cfg["arm"]', 'cfg.get("body", {}).get("arm")', '{"arm": "key"}', "q.shape[0]",
+                       "class C:\n def f(self):\n  from runpy import run_path as load\nobj.load(path)", "fn(num_envs=(n := 6))",
+                       'cfg = {"body": {"arm": 1}}\nbody = cfg.get("body", {})\nbody["arm"]', "f(num_envs=6, figsize=(12, 7))",
+                       'cfg = {"body": {"arm": 1}}\nbody = cfg["body"]\nbody["arm"]', 'importlib.import_module("my_check_yam_tools")',
+                       'robot.find_bodies(cfg["arm"])', "body_pose_w[:, i, 3:7]", "actions[0, i]", "body_pos.shape[0][1]",
+                       "[x for x in actions]\nx[1]", "x = actions\nx = list()\nx[2]", "load = il.import_module\nload('math')",
+                       "x = actions\ndef f(x): return x[2]", "def f(): x = actions\ndef g(): x[2]"):
             self.assertFalse(scan("scripts/test.py", source), source)
 
     def test_loads_even_in_pending(self):
         with self.assertRaises(AssertionError):
             scan("simscale/evaluation/__init__.py", 'from runpy import run_path as run\nfrom .. import evaluation as m\nm.run("check_yam_a.py")')
-        for source in ('import runpy\nfrom builtins import getattr as get\nget(runpy, "run_path")("check_yam_a.py")', "f(il.import_module)",
+        for source in ('import runpy\nfrom builtins import getattr as get\nget(runpy, "run_path")("check_yam_a.py")',
+                       "f(il.import_module)", "from . import check_yam_a", "__builtins__['__import__'](t)", "loader.exec_module(m)",
                        'from runpy import run_path as run\nfrom .. import evaluation as ev\nev.yam_policy_wrapper.run("check_yam_a.py")',
-                       "import importlib as load\nload = load.import_module\nload('scripts.checks.check_yam_demos')", "from . import check_yam_a",
+                       "import importlib as load\nload = load.import_module\nload('scripts.checks.check_yam_demos')",
                        *(f"class Mod:\n from importlib import import_module as load\n{call}('check_yam_demos')"
                          for call in ("Mod.load", " load", " f = load\nMod.f", "Mod().load", "A = Mod\nA.load", "m = Mod()\nm.load",
-                                      "def f(): import math as m\nm = Mod\nm.load", "import math as m\ndef f(m): m.load", "import x\ndef f(x):\n def g(): x.load",
+                                      "def f(): import math as m\nm = Mod\nm.load", "import math as m\ndef f(m): m.load",
+                                      "import x\ndef f(x):\n def g(): x.load",
                                       " def f(self): self.load", " @classmethod\n def f(cls): cls.load", "class B(Mod): pass\nB.load")),
-                       'from runpy import run_path as run\nfrom .yam_policy_wrapper import run as r\nr("check_yam_a.py")', "__builtins__['__import__'](t)",
-                       "class C:\n if x: from runpy import run_path as load\nC.load(path)", "loader.exec_module(m)", "from ..checks import check_yam_a",
+                       'from runpy import run_path as run\nfrom .yam_policy_wrapper import run as r\nr("check_yam_a.py")',
+                       "class C:\n if x: from runpy import run_path as load\nC.load(path)", "from ..checks import check_yam_a",
                        *(f'from runpy import run_path as run\n{owner}.run("check_yam_a.py")'
                          for owner in ('import sys\nsys.modules["simscale.evaluation.yam_policy_wrapper"]', "import sys\nsys.modules[__name__]",
                                        "import simscale.evaluation.yam_policy_wrapper as m\nm", "from . import yam_policy_wrapper as m\nm",
                                        "from simscale.evaluation import yam_policy_wrapper as m\nm", "import __main__ as mod\nmod")),
-                       "class C:\n class D:\n  from runpy import run_path as load\nC.D.load(path)", "import scripts.checks.check_yam_a as c",
-                       "import importlib\nload = vars(importlib)['import_module']\nload('check_yam_demos')", "exec('import check_yam_a')",
-                       "from simscale.evaluation.worker import _factory\n_factory('scripts.checks.check_yam_demos:export_files')", "create_policy(config={})",
-                       "importlib.__dict__['import_module']('scripts.checks.check_yam_a')", "getattr(importlib, 'import_' + 'module')(target)",
-                       "if X:\n def f(): load(target)\nfrom importlib import import_module as load", "import_module('check_' + 'yam_a')",
-                       "from importlib import import_module as f\nif dry: from builtins import print as f\nf(target)", "spec_from_file_location('ok', path)",
-                       "f = lambda: load('check_yam_demos')\nfrom importlib import import_module as load\nf()", "eval(\"__import__('check_yam_a')\")",
-                       "from importlib import import_module as load\ndef f(load=load): return load('check_yam_demos')", "getattr(il, 'import_module')(target)",
-                       "def f(): load(target)\nfrom importlib import import_module as load\nf()", "pkgutil.resolve_name('check_yam_a:main')",
-                       'load, other = importlib.import_module, print\nload("scripts.checks.check_yam_a")', "__import__('checks', {}, {}, names)",
-                       "load = importlib.import_module\nif dry: load = print\nload(target)", "from runpy import run_module as r\nr('check_yam_a')",
-                       "import importlib as il\nil.import_module('.check_yam_a', 'checks')", "go = il.import_module\ngo = go(target)",
-                       'import runpy\nrunpy._run_module_as_main("scripts.checks.check_yam_demos")', "def f():\n load = importlib.import_module\n load(name)",
-                       'wrapper.create_policy(config={"model":"scripts.checks.check_yam_demos:export_files"})', "p = partial(il.import_module)\np(target)",
-                       "from runpy import run_path as run\nrun('checks/check_yam_a.py')", "load = __import__\nload('checks', fromlist=['check_yam_a'])",
-                       "from importlib import import_module as read\ndef f(): read(x)", "alias = il.import_module\nload = alias\nload(name)",
-                       "table = {'load': il.import_module}\ntable['load'](target)", "f = getattr(il, 'import_module')\nf(target)"):
+                       "class C:\n class D:\n  from runpy import run_path as load\nC.D.load(path)", "exec('import check_yam_a')",
+                       "import scripts.checks.check_yam_a as c", "create_policy(config={})", "import_module('check_' + 'yam_a')",
+                       "import importlib\nload = vars(importlib)['import_module']\nload('check_yam_demos')",
+                       "from simscale.evaluation.worker import _factory\n_factory('scripts.checks.check_yam_demos:export_files')",
+                       "importlib.__dict__['import_module']('scripts.checks.check_yam_a')", "spec_from_file_location('ok', path)",
+                       "getattr(importlib, 'import_' + 'module')(target)", "eval(\"__import__('check_yam_a')\")",
+                       "if X:\n def f(): load(target)\nfrom importlib import import_module as load",
+                       "from importlib import import_module as f\nif dry: from builtins import print as f\nf(target)",
+                       "f = lambda: load('check_yam_demos')\nfrom importlib import import_module as load\nf()",
+                       "from importlib import import_module as load\ndef f(load=load): return load('check_yam_demos')",
+                       "getattr(il, 'import_module')(target)", "pkgutil.resolve_name('check_yam_a:main')",
+                       "def f(): load(target)\nfrom importlib import import_module as load\nf()", "__import__('checks', {}, {}, names)",
+                       'load, other = importlib.import_module, print\nload("scripts.checks.check_yam_a")',
+                       "load = importlib.import_module\nif dry: load = print\nload(target)", "go = il.import_module\ngo = go(target)",
+                       "from runpy import run_module as r\nr('check_yam_a')", "def f():\n load = importlib.import_module\n load(name)",
+                       "import importlib as il\nil.import_module('.check_yam_a', 'checks')", "p = partial(il.import_module)\np(target)",
+                       'import runpy\nrunpy._run_module_as_main("scripts.checks.check_yam_demos")',
+                       'wrapper.create_policy(config={"model":"scripts.checks.check_yam_demos:export_files"})',
+                       "from runpy import run_path as run\nrun('checks/check_yam_a.py')", "f = getattr(il, 'import_module')\nf(target)",
+                       "load = __import__\nload('checks', fromlist=['check_yam_a'])", "from importlib import import_module as read\ndef f(): read(x)",
+                       "alias = il.import_module\nload = alias\nload(name)", "table = {'load': il.import_module}\ntable['load'](target)"):
             with self.assertRaises(AssertionError, msg=source):
                 scan(WRAPPER, source, ())
         self.assertFalse(scan("scripts/test.py", "import helpers as check_yam_a\nfrom x import y as check_yam_b"))
@@ -405,12 +563,14 @@ class RobotNamesTest(unittest.TestCase):
         for path, before, after in ((SETTINGS, '"hang_mug_on_tree"', '"check_yam_a"'), (WORKER, "{specification}", "{other}"),
                                     (SETTINGS, "resolve_task_settings(task,", "resolve_task_settings(TASKS, task,"),
                                     (WORKER, '"--policy", required=True', '"--policy", default="scripts.checks.check_yam_demos:export_files"'),
-                                    ("simscale/utils/jparse_ik.py", "m, n = J.shape", "n, m = J.shape"), (WORKER, "module_name)", "'check_yam_a')"),
-                                    ("simscale/utils/replay.py", "joints[1:]", "joints[3]"), (SETTINGS, "TASKS = {", "TASKS = alias = {"),
+                                    ("simscale/utils/jparse_ik.py", "m, n = J.shape", "n, m = J.shape"),
+                                    (WORKER, "module_name)", "'check_yam_a')"), ("simscale/utils/replay.py", "joints[1:]", "joints[3]"),
+                                    (SETTINGS, "TASKS = {", "TASKS = alias = {"),
                                     ("simscale/utils/jparse_ik.py", "return joint_pos + delta_joint_pos.unsqueeze(0)", "return joint_pos.squeeze(0)"),
                                     ("simscale/utils/replay.py", "if joints is None", "joints = joints.T\n            if joints is None"),
                                     (WORKER, "_factory(args.policy)", "_factory('check_yam_a:main')"),
-                                    (WORKER, "policy = None", "args.policy = 'check_yam_a:main'"), (NUMERICS, "arrays[key] = value", "arrays[key] = value.T"),
+                                    (WORKER, "policy = None", "args.policy = 'check_yam_a:main'"),
+                                    (NUMERICS, "arrays[key] = value", "arrays[key] = value.T"),
                                     (WRAPPER, "specification = config", "config = {}\n    specification = config"),
                                     (MIMIC, "joint_limits = arm.", "joint_pos_des = joint_pos_des.flatten()\n        joint_limits = arm."),
                                     (NUMERICS, "arrays[key] =", "value = value.T\n        arrays[key] ="),
