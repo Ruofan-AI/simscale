@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from sys import float_info
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -34,10 +33,13 @@ class GripperSpec:
                 raise ValueError(f"Invalid gripper joint name {joint!r}")
         if len(set(joints)) != len(joints):
             raise ValueError(f"Repeated gripper joint in {joints!r}")
+        max_m = float(np.finfo(np.float32).max)
         for field in ("open_m", "closed_m"):
             position = getattr(self, field)
-            if type(position) not in (int, float) or not -float_info.max <= position <= float_info.max:
-                raise ValueError(f"Invalid gripper position {position!r} m")
+            if isinstance(position, np.generic) and position.dtype.kind in "iuf":
+                position = position.item()
+            if type(position) not in (int, float, np.longdouble) or not -max_m <= position <= max_m:
+                raise ValueError(f"Invalid float32 travel endpoint {position!r} m")
             object.__setattr__(self, field, float(position))
         with np.errstate(over="ignore", invalid="ignore"):
             travel_m = np.float32(self.closed_m) - np.float32(self.open_m)
@@ -49,16 +51,15 @@ class GripperSpec:
         return self.closed_m > self.open_m
 
     def closure(self, position_m: float | Tensor) -> float | Tensor:
-        closed_m: float | Tensor = self.closed_m
-        if not isinstance(position_m, (float, int)) and position_m.is_floating_point():
-            if position_m.element_size() < 4:
-                start_m, end_m = position_m.new_tensor([self.open_m, self.closed_m], device="cpu")
-                travel_m = (end_m - start_m).item()
-                if not np.isfinite(travel_m) or travel_m == 0:
-                    raise ValueError(f"Invalid {position_m.dtype} travel from {self.open_m} to {self.closed_m} m")
-                return (position_m - start_m.item()) / travel_m
-            closed_m = position_m.new_tensor(closed_m)
-        return (position_m - self.open_m) / (closed_m - self.open_m)
+        if isinstance(position_m, (float, int)):
+            return (float(position_m) - self.open_m) / (self.closed_m - self.open_m)
+        if not position_m.is_floating_point() and not position_m.is_complex():
+            position_m = position_m.double()
+        start_m, end_m = position_m.new_tensor([self.open_m, self.closed_m], device="cpu")
+        travel_m = (end_m - start_m).item()
+        if not np.isfinite(travel_m) or travel_m == 0:
+            raise ValueError(f"Invalid {position_m.dtype} travel from {self.open_m} to {self.closed_m} m")
+        return (position_m - start_m.item()) / travel_m
 
     def opens(self, previous_m: float | Tensor, command_m: float | Tensor, margin_m: float) -> bool | Tensor:
         if self._increasing_closes:
