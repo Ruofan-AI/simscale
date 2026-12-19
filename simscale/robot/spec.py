@@ -34,9 +34,11 @@ def _mapping(field: str, value: dict) -> dict:
     return value
 
 
-def _sequence(field: str, value: list | tuple) -> tuple:
+def _sequence(field: str, value: list | tuple | np.ndarray) -> tuple:
+    if isinstance(value, np.ndarray) and value.ndim and value.dtype.kind in "iuf":
+        value = value.tolist()
     if not isinstance(value, (list, tuple)):
-        raise ValueError(f"Expected a list or tuple for {field}, got {value!r}")
+        raise ValueError(f"Expected a list, tuple or real numeric array for {field}, got {value!r}")
     return tuple(float(v) if isinstance(v, np.generic) and v.dtype.kind in "iuf" else v for v in value)
 
 
@@ -94,6 +96,7 @@ class RobotSpec:
             if articulation.name in self.articulations:
                 raise ValueError(f"Repeated articulation: {articulation.name!r}")
             self.articulations[articulation.name] = articulation
+        self._arm_keys = {arm["name"]: key for key, arm in self.arms.items()}
 
         fingers = _mapping("fingers", data.get("fingers"))
         overrides = self.gripper_model_config.get("finger_keypoints", {})
@@ -496,7 +499,7 @@ class RobotSpec:
         """Return resolved PD gains keyed by actuator group.
 
         ``controller`` supplies shared defaults. For ``side="left"`` or
-        ``"right"``, ``arms.<side>.controller`` overrides individual fields on
+        ``"right"``, apply the assigned articulation's controller as the side override on
         top of those defaults. Set a side override to null to restore shared
         gains in a task profile. Omitting side returns only the shared gains.
         The returned map is independent of this spec and the other arm.
@@ -505,6 +508,7 @@ class RobotSpec:
             raise ValueError(f"Controller side must be 'left' or 'right', got {side!r}")
         gains = deepcopy(self.controller)
         if side is not None:
+            side = self._arm_keys[self.manipulator_for(Side(side)).articulation]
             override = self.arms[side].get("controller", {})
             if override is None:
                 override = {}

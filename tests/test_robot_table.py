@@ -42,6 +42,13 @@ class RobotTableTest(unittest.TestCase):
             spec = get_robot(overrides={"arms": {"left": pose}})
             self.assertEqual((spec.arm_position("left"), spec.arm_quaternion("left")), (pose["position"], (0, 1, 0, 0)))
 
+    def test_array_overrides(self):
+        points = np.array([[0, 0, 1], [0, 1, 0], [0, -1, 0]], dtype=np.float32)
+        pose = {"position": np.array([1, 2, 3]), "quaternion": np.array([0., 0., 1., 0.])}
+        spec = get_robot(overrides={"arms": {"left": pose}, "fingers": {"lf": {"keypoints": points}}})
+        self.assertEqual((spec.arm_position("left"), spec.arm_quaternion("left")), ((1, 2, 3), (0, 1, 0, 0)))
+        self.assertEqual(spec.finger_keypoints["lf"], points.tolist())
+
     def test_float32_rotation(self):
         for w, z in ((0.7071067690849304,) * 2, (1 + 2**-23, 0)):
             spec = get_robot(overrides={"arms": {"left": {"quaternion": [w, 0, 0, z]}}})

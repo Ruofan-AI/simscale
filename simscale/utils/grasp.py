@@ -54,11 +54,13 @@ class GraspRayVisualizer:
         robot_spec = getattr(getattr(env, "cfg", None), "_robot_spec", ROBOT)
 
         self._arm_fingers = {
-            arm.name: tuple(
-                (f.link, torch.tensor(f.keypoints_m, dtype=torch.float32, device=self.device))
-                for f in arm.fingers
-            )
+            arm.name: tuple((f.link, f.key) for f in arm.fingers)
             for arm in robot_spec.manipulators if len(arm.fingers) == 2
+        }
+
+        self._kp = {
+            finger.key: torch.tensor(finger.keypoints_m, dtype=torch.float32, device=self.device)
+            for finger in {f for arm in robot_spec.manipulators for f in arm.fingers}
         }
         self._z_axis = torch.tensor([0.0, 0.0, 1.0], device=self.device)
         self._ray_pairs = [(i, j) for i in range(3) for j in range(3)]   # (0,0) = tip-to-tip
@@ -95,12 +97,11 @@ class GraspRayVisualizer:
         """
         return self._markers is not None
 
-    def _finger_keypoints_world(self, arm, body_name, local_keypoints_m, env_id) -> torch.Tensor:
+    def _finger_keypoints_world(self, arm, body_name, finger_key, env_id) -> torch.Tensor:
         idx = arm.data.body_names.index(body_name)
         pose = arm.data.body_link_pose_w.torch[env_id, idx, :]   # [pos(3), quat xyzw(4)]
-        return pose[:3].unsqueeze(0) + quat_apply(
-            pose[3:].unsqueeze(0).expand(local_keypoints_m.shape[0], 4), local_keypoints_m
-        )
+        kp = self._kp[finger_key]
+        return pose[:3].unsqueeze(0) + quat_apply(pose[3:].unsqueeze(0).expand(kp.shape[0], 4), kp)
 
     def _ray_hits_target(self, start: np.ndarray, end: np.ndarray) -> bool:
         """Test whether a ray segment crosses any target object's collider.

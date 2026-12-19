@@ -73,6 +73,13 @@ class GripperTest(unittest.TestCase):
                     endpoints = torch.tensor([gripper.open_m, gripper.closed_m], dtype=dtype)
                     self.assertEqual(gripper.closure(endpoints).tolist(), [0.0, 1.0])
 
+    def test_complex_closure_preserves_components(self):
+        for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+            for dtype, start_m in ((torch.complex64, -0.028), (torch.complex128, 0.013)):
+                positions = torch.tensor([start_m, 0, start_m * (1 - 1j)], dtype=dtype, device=device)
+                closure = GripperSpec("jaw", (), start_m, 0).closure(positions)
+                torch.testing.assert_close(closure, positions.new_tensor([0, 1, 1j]), rtol=0, atol=0)
+
     def test_task_overrides_are_per_side(self):
         for value in (np.float16(-0.045), np.float32(-0.045), np.float64(-0.045),
                       np.longdouble(-0.045), np.int64(-1), np.uint64(1)):

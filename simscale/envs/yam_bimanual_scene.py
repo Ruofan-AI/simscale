@@ -75,15 +75,16 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
             renderer_cfg: Renderer configuration shared by the camera views.
                 Each sensor receives its own copy. Defaults to the session settings.
         """
-        left_arm_cfg = build_yam_articulation(spec, side="left")
-        left_arm_cfg.init_state.pos = spec.arm_position("left")
-        left_arm_cfg.init_state.rot = spec.arm_quaternion("left")
-        self.left_arm = left_arm_cfg.replace(prim_path="{ENV_REGEX_NS}/LeftArm")
-
-        right_arm_cfg = build_yam_articulation(spec, side="right")
-        right_arm_cfg.init_state.pos = spec.arm_position("right")
-        right_arm_cfg.init_state.rot = spec.arm_quaternion("right")
-        self.right_arm = right_arm_cfg.replace(prim_path="{ENV_REGEX_NS}/RightArm")
+        roots = {name: spec.arm_prim_root(name) for name in spec.arm_names}
+        if set(roots) != {"left_arm", "right_arm"} or len(set(roots.values())) != 2:
+            raise ValueError(f"Expected two distinct YAM arm roots, got {roots}")
+        for arm in spec.manipulators:
+            side = arm.side.value
+            arm_cfg = build_yam_articulation(spec, side=side)
+            arm_cfg.init_state.pos = spec.arm_position(side)
+            arm_cfg.init_state.rot = spec.arm_quaternion(side)
+            prim_path = f"{{ENV_REGEX_NS}}/{roots[arm.name]}"
+            setattr(self, arm.name, arm_cfg.replace(prim_path=prim_path))
 
         print(f"[INFO] Left arm: pos={spec.arm_position('left')}, quat={spec.arm_quaternion('left')}")
         print(f"[INFO] Right arm: pos={spec.arm_position('right')}, quat={spec.arm_quaternion('right')}")
