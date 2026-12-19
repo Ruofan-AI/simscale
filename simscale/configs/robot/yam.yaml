@@ -20,13 +20,28 @@ gripper:
   # Arm-relative link used to anchor a fixed_joint grasp assist.
   attach_link: arm/link_6
 
+usd_dir: simscale/robot/yam/arm
+manipulators:
+  left_arm: &left_arm
+    side: left
+    articulation: left_arm
+    arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    gripper: left
+    eef_body: link_6
+    attach_body: gripper.attach_link
+    fingers: [lf, rf]
+    home_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  right_arm: {<<: *left_arm, side: right, articulation: right_arm, gripper: right}
+
 # Arm base poses in the world frame (from workstation geometry).
 arms:
   left:
+    name: left_arm
     position: [0.2525, 0.305, 0.76]      # Y = 0.575 - 0.27
     quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
     prim_root: LeftArm                   # scene prim under {ENV}/ (see yam_station arm prim_path)
   right:
+    name: right_arm
     position: [0.2525, -0.305, 0.76]     # Y = 0.305 - 0.61
     quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
     prim_root: RightArm

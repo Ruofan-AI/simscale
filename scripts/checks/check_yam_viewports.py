@@ -84,6 +84,36 @@ def check_beams(env, expected_m: np.ndarray) -> None:
         raise check_common.CheckFailed(f"Beam centers, lengths and vectors (m): {actual_m=}, {expected_m=}, {cross_limit_m2=}")
 
 
+def check_arm_routing() -> None:
+    rows = {"left_arm": {"articulation": "right_arm"}, "right_arm": {"articulation": "left_arm"}}
+    arms = {side: {"controller": {"joint1": {"damping": d}}} for side, d in (("left", 7), ("right", 9))}
+    arms["left"]["quaternion"] = [0, 1, 0, 0]
+    spec = get_robot(overrides={"manipulators": rows, "arms": arms})
+    cfg = PutPotOnCooktopManagerEnvCfg()
+    cfg.configure_assets_instance_paths({"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000")})
+    cfg.configure_contact_sensors({name: ["pot"] for name in rows}, spec)
+    cfg.scene.build_from_spec(spec)
+    for arm, path, y_m, damping in (("left_arm", "RightArm", -0.305, 9), ("right_arm", "LeftArm", 0.305, 7)):
+        root = f"{{ENV_REGEX_NS}}/{path}"
+        actual = getattr(cfg.scene, arm)
+        expected_rot = (0, 0, 0, 1) if arm == "left_arm" else (1, 0, 0, 0)
+        state = (actual.prim_path, actual.init_state.pos, actual.init_state.rot, actual.actuators["yam_joints"].damping["joint1"])
+        if state != (root, (0.2525, y_m, 0.76), expected_rot, damping):
+            raise check_common.CheckFailed(f"Wrong root, pose or damping for {arm}: {state}")
+        for key, link in (("lf", "left_finger"), ("rf", "right_finger")):
+            sensor = getattr(cfg.scene, f"{arm}_{key}_contact")
+            if sensor.prim_path != f"{root}/arm/{link}":
+                raise check_common.CheckFailed(f"Wrong contact path for {arm} {key}: {sensor.prim_path}")
+    swapped = {"left_arm": {"side": "right"}, "right_arm": {"side": "left"}}
+    for invalid, pattern in (({"left_arm": rows["left_arm"]}, "RightArm"), (swapped, "left_arm.*right")):
+        with np.testing.assert_raises_regex(ValueError, pattern):
+            cfg.scene.build_from_spec(get_robot(overrides={"manipulators": invalid}))
+    data = get_robot().raw
+    data["manipulators"]["other_arm"] = data["manipulators"].pop("left_arm")
+    with np.testing.assert_raises_regex(ValueError, "other_arm"):
+        cfg.scene.build_from_spec(RobotSpec("yam", data))
+
+
 def check_viewports() -> None:
     with closing(pot_environment("teleoperation", enable_grasp_ray_viz=True)) as env, ExitStack() as stack:
         windows = setup_real_camera_viewports_from_scene(env.scene)
@@ -171,8 +201,11 @@ if __name__ == "__main__":
         import omni.usd
         from pxr import Usd, UsdGeom, UsdShade
         from simscale.domain_randomization import events
+        from simscale.envs.tasks.put_pot_on_cooktop_manager_cfg import PutPotOnCooktopManagerEnvCfg
+        from simscale.robot.spec import RobotSpec, get_robot
         from simscale.utils.task_creation import create_task_environment
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
+        check_arm_routing()
         check_viewports()
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
