@@ -76,15 +76,15 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
                 Each sensor receives its own copy. Defaults to the session settings.
         """
         roots = {name: spec.arm_prim_root(name) for name in spec.arm_names}
-        if set(roots) != {"left_arm", "right_arm"} or len(set(roots.values())) != 2:
-            raise ValueError(f"Expected two distinct YAM arm roots, got {roots}")
+        sides = {arm.name: arm.side.value for arm in spec.manipulators}
+        if sides != {"left_arm": "left", "right_arm": "right"} or len(set(roots.values())) != 2:
+            raise ValueError(f"Invalid YAM arm sides or duplicate roots: {sides=}, {roots=}")
         for arm in spec.manipulators:
             side = arm.side.value
             arm_cfg = build_yam_articulation(spec, side=side)
             arm_cfg.init_state.pos = spec.arm_position(side)
             arm_cfg.init_state.rot = spec.arm_quaternion(side)
-            prim_path = f"{{ENV_REGEX_NS}}/{roots[arm.name]}"
-            setattr(self, arm.name, arm_cfg.replace(prim_path=prim_path))
+            setattr(self, arm.name, arm_cfg.replace(prim_path=f"{{ENV_REGEX_NS}}/{roots[arm.name]}"))
 
         print(f"[INFO] Left arm: pos={spec.arm_position('left')}, quat={spec.arm_quaternion('left')}")
         print(f"[INFO] Right arm: pos={spec.arm_position('right')}, quat={spec.arm_quaternion('right')}")

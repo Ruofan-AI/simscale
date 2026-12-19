@@ -97,17 +97,17 @@ def check_arm_routing() -> None:
         root = f"{{ENV_REGEX_NS}}/{path}"
         actual = getattr(cfg.scene, arm)
         expected_rot = (0, 0, 0, 1) if arm == "left_arm" else (1, 0, 0, 0)
-        if actual.init_state.rot != expected_rot:
-            raise check_common.CheckFailed(f"Wrong rotation for {arm}: {actual.init_state.rot}")
-        state = (actual.prim_path, actual.init_state.pos, actual.actuators["yam_joints"].damping["joint1"])
-        if state != (root, (0.2525, y_m, 0.76), damping):
+        state = (actual.prim_path, actual.init_state.pos, actual.init_state.rot, actual.actuators["yam_joints"].damping["joint1"])
+        if state != (root, (0.2525, y_m, 0.76), expected_rot, damping):
             raise check_common.CheckFailed(f"Wrong root, pose or damping for {arm}: {state}")
         for key, link in (("lf", "left_finger"), ("rf", "right_finger")):
             sensor = getattr(cfg.scene, f"{arm}_{key}_contact")
             if sensor.prim_path != f"{root}/arm/{link}":
                 raise check_common.CheckFailed(f"Wrong contact path for {arm} {key}: {sensor.prim_path}")
-    with np.testing.assert_raises_regex(ValueError, "RightArm"):
-        cfg.scene.build_from_spec(get_robot(overrides={"manipulators": {"left_arm": rows["left_arm"]}}))
+    swapped = {"left_arm": {"side": "right"}, "right_arm": {"side": "left"}}
+    for invalid, pattern in (({"left_arm": rows["left_arm"]}, "RightArm"), (swapped, "left_arm.*right")):
+        with np.testing.assert_raises_regex(ValueError, pattern):
+            cfg.scene.build_from_spec(get_robot(overrides={"manipulators": invalid}))
     data = get_robot().raw
     data["manipulators"]["other_arm"] = data["manipulators"].pop("left_arm")
     with np.testing.assert_raises_regex(ValueError, "other_arm"):
