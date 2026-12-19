@@ -24,6 +24,9 @@ class ManipulatorTest(unittest.TestCase):
                 get_robot(overrides={"manipulators": {"left_arm": {field: value}}})
 
     def test_bad_geometry(self):
+        for path in ("arm/left_finger", "other/left_finger"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "fingers"):
+                get_robot(overrides={"fingers": {"rf": {"path": path}}})
         for xs in ((0, 0, 0), (0.15, 0.1, 0.2)):
             with self.subTest(xs=xs), self.assertRaisesRegex(ValueError, "keypoints"):
                 get_robot(overrides={"fingers": {"lf": {"keypoints": [[x, 0, 0] for x in xs]}}})

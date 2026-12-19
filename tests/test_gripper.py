@@ -2,6 +2,7 @@ import ast
 import unittest
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from simscale.robot.manipulator import GripperSpec, Side
@@ -47,7 +48,7 @@ class GripperTest(unittest.TestCase):
             get_robot(overrides={"gripper": {"left_finger_closed_pos": 10**309}})
 
     def test_float32_travel_must_be_finite_and_nonzero(self):
-        for start, end in ((0.04, 0.0400000001), (0.0, 1e39), (-3e38, 3e38)):
+        for start, end in ((0.04, 0.0400000001), (0.0, 1e39), (-3e38, 3e38), (0, 3.40282355e38)):
             with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "travel"):
                 GripperSpec("finger", (), start, end)
 
@@ -64,14 +65,19 @@ class GripperTest(unittest.TestCase):
             self.assertEqual(gripper.grasp_limit_m(torch.tensor(0.0), 0.001), torch.tensor(sign * 0.001))
 
     def test_tensor_closure_at_nonzero_endpoints(self):
+        self.assertEqual(GripperSpec("jaw", (), 0.99999996, 1).closure(torch.tensor([1])).item(), 1.0)
         for sign in (1, -1):
             gripper = GripperSpec("finger", (), sign * 0.0475, sign * 0.04)
-            for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64, torch.complex64):
                 with self.subTest(sign=sign, dtype=dtype):
                     endpoints = torch.tensor([gripper.open_m, gripper.closed_m], dtype=dtype)
                     self.assertEqual(gripper.closure(endpoints).tolist(), [0.0, 1.0])
 
     def test_task_overrides_are_per_side(self):
+        for value in (np.float16(-0.045), np.float32(-0.045), np.float64(-0.045),
+                      np.longdouble(-0.045), np.int64(-1), np.uint64(1)):
+            spec = get_robot(overrides={"gripper": {"left_finger_open_pos": value}})
+            self.assertEqual(spec.finger_open("left"), float(value))
         spec = get_robot(overrides={"gripper": {
             "finger_friction": 0.5, "right_finger_open_pos": 0.05, "right_finger_closed_pos": 0.01,
         }})

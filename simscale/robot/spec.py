@@ -15,6 +15,7 @@ import math
 from copy import deepcopy
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from simscale.configs.loader import deep_merge
@@ -36,7 +37,7 @@ def _mapping(field: str, value: dict) -> dict:
 def _sequence(field: str, value: list | tuple) -> tuple:
     if not isinstance(value, (list, tuple)):
         raise ValueError(f"Expected a list or tuple for {field}, got {value!r}")
-    return tuple(value)
+    return tuple(float(v) if isinstance(v, np.generic) and v.dtype.kind in "iuf" else v for v in value)
 
 
 def _lookup(field: str, table: dict, key: str):

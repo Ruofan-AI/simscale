@@ -30,10 +30,10 @@ from simscale.utils.physics_events import (
 
 
 class GraspRayVisualizer:
-    """Draw a grasp hint during teleoperation for each arm with exactly two fingers.
+    """Teleop-only on-screen grasp hint: a translucent green/red beam between the fingertips.
 
-    The beam turns green if any ray between the fingers' keypoints hits a target.
-    Otherwise it turns red. The CPU raycasts do not affect physics, actions, or recording.
+    On two-finger arms, the beam is green if any ray between keypoints hits a target. Otherwise it is red.
+    The CPU raycasts leave physics, actions and recording unchanged.
     """
 
     _GRASPABLE_MARKER_IDX, _NON_GRASPABLE_MARKER_IDX = 0, 1   # marker prototype order: green (graspable), red (none)

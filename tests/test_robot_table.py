@@ -1,5 +1,7 @@
 import unittest
 
+import numpy as np
+
 from simscale.robot.manipulator import GripperSpec, Side
 from simscale.robot.robot import Finger, Gripper
 from simscale.robot.spec import get_robot
@@ -35,14 +37,13 @@ class RobotTableTest(unittest.TestCase):
         self.assertEqual(spec.controller_gains("left")["joint1"]["damping"], 7)
 
     def test_tuple_pose_override(self):
-        pose = {"position": (1, 2, 3), "quaternion": (0, 0, 1, 0)}
-        spec = get_robot(overrides={"arms": {"left": pose}})
-        self.assertEqual(spec.arm_position("left"), pose["position"])
-        self.assertEqual(spec.arm_quaternion("left"), (0, 1, 0, 0))
+        for dtype in (int, np.int64, np.uint64, np.float16, np.float32, np.float64, np.longdouble):
+            pose = {"position": tuple(map(dtype, (1, 2, 3))), "quaternion": tuple(map(dtype, (0, 0, 1, 0)))}
+            spec = get_robot(overrides={"arms": {"left": pose}})
+            self.assertEqual((spec.arm_position("left"), spec.arm_quaternion("left")), (pose["position"], (0, 1, 0, 0)))
 
     def test_float32_rotation(self):
-        half_sqrt_two = 0.7071067690849304
-        for w, z in ((half_sqrt_two, half_sqrt_two), (1 + 2**-23, 0)):
+        for w, z in ((0.7071067690849304,) * 2, (1 + 2**-23, 0)):
             spec = get_robot(overrides={"arms": {"left": {"quaternion": [w, 0, 0, z]}}})
             self.assertEqual(spec.arm_quaternion("left"), (0, 0, z, w))
         with self.assertRaisesRegex(ValueError, "quaternion"):
