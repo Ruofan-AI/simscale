@@ -21,6 +21,7 @@ from simscale.domain_randomization import DomainRandomizationManager
 from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
+from simscale.robot.manipulator import Side
 from simscale.robot.spec import get_robot
 from simscale.robot.yam import ROBOT, YamActionLayout, YamRobot
 from simscale.utils.recorders import (
@@ -607,21 +608,25 @@ class YamBimanualEnv(ManipulationEnv):
 
             left_grasping, right_grasping = self.robot.is_grasping()
 
-            max_left = torch.clamp(left_actual + self.gripper_grasp_clamp_extra,
-                                   max=self.robot.spec.finger_closed('left'))
-            max_right = torch.clamp(right_actual + self.gripper_grasp_clamp_extra,
-                                    max=self.robot.spec.finger_closed('right'))
+            left = self.robot.spec.gripper_for(Side.LEFT)
+            right = self.robot.spec.gripper_for(Side.RIGHT)
+            left_limit = left.grasp_limit_m(left_actual, self.gripper_grasp_clamp_extra)
+            right_limit = right.grasp_limit_m(right_actual, self.gripper_grasp_clamp_extra)
+            left_command = actions[:, left_gripper_idx:left_gripper_idx + 1]
+            right_command = actions[:, right_gripper_idx:right_gripper_idx + 1]
+            clamp_left = left_grasping.unsqueeze(-1) & left.past_limit(left_command, left_limit)
+            clamp_right = right_grasping.unsqueeze(-1) & right.past_limit(right_command, right_limit)
 
             if self._gripper_clamp_verbose:
-                left_clamping_now = bool(left_grasping[0]) and bool(actions[0, left_gripper_idx] > max_left[0, 0])
-                right_clamping_now = bool(right_grasping[0]) and bool(actions[0, right_gripper_idx] > max_right[0, 0])
+                left_clamping_now = bool(clamp_left[0, 0])
+                right_clamping_now = bool(clamp_right[0, 0])
                 if left_clamping_now and not self._prev_left_grasping:
-                    print(f"[GRIPPER CLAMP] Left arm: clamping started (cmd={actions[0, left_gripper_idx].item():.4f} -> {max_left[0, 0].item():.4f}, actual={left_actual[0, 0].item():.4f})")
+                    print(f"[GRIPPER CLAMP] Left arm: clamping started (cmd={left_command[0, 0].item():.4f} -> {left_limit[0, 0].item():.4f}, actual={left_actual[0, 0].item():.4f})")
                 elif not left_clamping_now and self._prev_left_grasping:
                     print(f"[GRIPPER CLAMP] Left arm: clamping ended")
 
                 if right_clamping_now and not self._prev_right_grasping:
-                    print(f"[GRIPPER CLAMP] Right arm: clamping started (cmd={actions[0, right_gripper_idx].item():.4f} -> {max_right[0, 0].item():.4f}, actual={right_actual[0, 0].item():.4f})")
+                    print(f"[GRIPPER CLAMP] Right arm: clamping started (cmd={right_command[0, 0].item():.4f} -> {right_limit[0, 0].item():.4f}, actual={right_actual[0, 0].item():.4f})")
                 elif not right_clamping_now and self._prev_right_grasping:
                     print(f"[GRIPPER CLAMP] Right arm: clamping ended")
 
@@ -630,16 +635,8 @@ class YamBimanualEnv(ManipulationEnv):
 
             # Apply each mask on the device; testing .any() in Python would
             # synchronize CUDA with the host on every control step.
-            actions[:, left_gripper_idx:left_gripper_idx + 1] = torch.where(
-                left_grasping.unsqueeze(-1) & (actions[:, left_gripper_idx:left_gripper_idx + 1] > max_left),
-                max_left,
-                actions[:, left_gripper_idx:left_gripper_idx + 1]
-            )
-            actions[:, right_gripper_idx:right_gripper_idx + 1] = torch.where(
-                right_grasping.unsqueeze(-1) & (actions[:, right_gripper_idx:right_gripper_idx + 1] > max_right),
-                max_right,
-                actions[:, right_gripper_idx:right_gripper_idx + 1]
-            )
+            left_command[:] = torch.where(clamp_left, left_limit, left_command)
+            right_command[:] = torch.where(clamp_right, right_limit, right_command)
 
         # The action drives only left_finger; mirror it onto right_finger for both arms.
         left_arm = self.scene["left_arm"]

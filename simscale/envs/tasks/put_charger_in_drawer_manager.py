@@ -31,6 +31,7 @@ from simscale.utils.assets import load_asset_size
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.task_logic import check_pick_success
 from simscale.configs import table_position
+from simscale.robot.manipulator import Side
 from simscale.robot.yam.action import YamActionLayout
 
 
@@ -499,8 +500,9 @@ class PutChargerInDrawerManager(YamBimanualEnv):
                 actions, dtype=torch.float32, device=self.device
             )
         right_command = action_tensor[:, YamActionLayout.RIGHT_GRIPPER]
-        opening = right_command < (self._prev_right_gripper_command - 1.0e-6)
-        closing = right_command > (self._prev_right_gripper_command + 1.0e-6)
+        gripper = self.robot.spec.gripper_for(Side.RIGHT)
+        opening = gripper.opens(self._prev_right_gripper_command, right_command, 1.0e-6)
+        closing = gripper.closes(self._prev_right_gripper_command, right_command, 1.0e-6)
         self._right_handle_fixed_joint_release_blocked[closing] = False
 
         release_now = opening & handle_assist.engaged

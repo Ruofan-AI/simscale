@@ -18,6 +18,7 @@ from simscale.utils.task_logic import check_pick_success, check_hang_success
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.assets import load_asset_size, OBJ_Z_OFFSET
 from simscale.configs import table_position
+from simscale.robot.manipulator import Side
 from simscale.robot.yam import YamActionLayout
 
 
@@ -186,7 +187,9 @@ class HangMugOnTreeManager(YamBimanualEnv):
             action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
         left_command = action_tensor[:, YamActionLayout.LEFT_GRIPPER]
-        opening_command = left_command < (self._prev_left_gripper_command - 1.0e-6)
+        opening_command = self.robot.spec.gripper_for(Side.LEFT).opens(
+            self._prev_left_gripper_command, left_command, 1.0e-6
+        )
         release_now = (
             self._right_grasp_seen_for_handover
             & opening_command
